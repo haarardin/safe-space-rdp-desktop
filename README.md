@@ -113,7 +113,7 @@ LAN_TEST_URL=http://192.168.1.1 ./safe-space check  # actual reachable LAN HTTP 
 ./safe-space logs safe-space-vpn
 ```
 
-Check uses real RDP negotiation, rejects direct egress, tests proxy HTTP/CONNECT denial, internet when enabled and peer DNS/HTTP. Test offline as well. For VPN, compare exit IP before/after, then stop safe-space-vpn and ensure HTTPS via gateway fails; restart with egress vpn. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
+Check uses real RDP negotiation, rejects direct egress, tests proxy HTTP/CONNECT denial, internet when enabled and peer DNS/HTTP. Test offline as well. For VPN, compare exit IP before/after, then run ./safe-space check-vpn to interrupt the VPN and verify both DNS-name and literal-IP egress fail. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
 
 From RDP terminal:
 ```bash

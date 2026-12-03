@@ -9,7 +9,7 @@ jobs:
         with:
           go-version: '1.25.x'
           cache: false
-      - run: for f in safe-space config.example.sh container/*.sh tests/smoke.sh; do bash -n "$f" || exit; done
+      - run: for f in safe-space config.example.sh container/*.sh tests/*.sh; do bash -n "$f" || exit; done
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
       - run: go test -race ./... && go vet ./...
         working-directory: egress

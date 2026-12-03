@@ -10,7 +10,9 @@ trap cleanup EXIT
 run(){ podman exec --user dev "$NAME" "$@"; }
 [[ $(podman network inspect -f '{{.Internal}}' "$NETWORK") == true ]]
 podman inspect -f '{{json .NetworkSettings.Networks}}' "$NAME" | python3 -c 'import json,sys; assert set(json.load(sys.stdin))=={sys.argv[1]}' "$NETWORK"
-[[ -z $(run ip -4 route show default) && -z $(run ip -6 route show default) ]]
+v4=$(run ip -4 route show default)
+v6=$(run ip -6 route show default)
+[[ -z "$v4" && -z "$v6" ]]
 # Actual RDP negotiation, not merely the host TCP relay accepting connections.
 python3 - "$PORT" <<'PY'
 import socket,sys,time

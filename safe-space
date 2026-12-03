@@ -125,7 +125,7 @@ egress() {
         remove "$VPN"; die "Proxy startup failed; no egress"
     fi
     if [[ $mode == vpn ]]; then
-        if ! validate_attachment "$PROXY" "$NETWORK" "$TRANSIT"; then remove "$PROXY"; die "Bad VPN proxy topology"; fi
+        if ! validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || ! no_default "$PROXY"; then remove "$PROXY"; remove "$VPN"; die "Bad VPN proxy topology"; fi
     else
         if ! validate_attachment "$PROXY" "$NETWORK" "$UPLINK"; then remove "$PROXY"; die "Bad direct proxy topology"; fi
     fi
@@ -184,6 +184,7 @@ case "${1:-help}" in
     status) podman ps -a --filter 'name=safe-space'; systemctl --user status "$RELAY" --no-pager || true ;;
     fingerprint) podman exec "$NAME" openssl x509 -in /run/xrdp/safe-space.crt -noout -fingerprint -sha256 ;;
     check) exec bash tests/smoke.sh "$RDP_PORT" "$NETWORK" "$PROXY_IP" ;;
-    help|-h|--help) echo 'Usage: ./safe-space {build|vpn-build|password|up|egress [direct|vpn|offline]|down|shell|logs|status|fingerprint|check}' ;;
+    check-vpn) exec bash tests/vpn-failure.sh "$PROXY_IP" "$NETWORK" "$TRANSIT" ;;
+    help|-h|--help) echo 'Usage: ./safe-space {build|vpn-build|password|up|egress [direct|vpn|offline]|down|shell|logs|status|fingerprint|check|check-vpn}' ;;
     *) die "Unknown command: $1" ;;
 esac
