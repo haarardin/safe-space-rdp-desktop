@@ -1,0 +1,108 @@
+# Safe Space RDP Desktop — lifecycle, build and verification.
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+.ONESHELL:
+.NOTPARALLEL:
+.DEFAULT_GOAL := help
+
+ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+SERVICE ?= safe-space-rdp-desktop
+export SERVICE
+
+.PHONY: help build build-desktop build-egress vpn-build password network-ensure \
+        up down egress egress-direct egress-vpn egress-offline \
+        shell logs status fingerprint check check-vpn test
+
+help: ## Show available targets
+	@printf '%s\n' 'Safe Space RDP Desktop' '' 'Usage: make <target>' ''
+	awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]+:.*## / {printf "  %-20s %s\n", $$1, $$2}' "$(ROOT)/Makefile"
+	printf '\n%s\n' 'Configuration: copy config.example.sh to config.sh.' 'Logs: make logs SERVICE=safe-space-vpn'
+
+build: build-desktop build-egress ## Build desktop and filtering proxy
+
+build-desktop: ## Build Debian workstation with configured APT packages
+	source "$(ROOT)/scripts/common.sh"
+	podman build --http-proxy=false -t "$$IMAGE" .
+
+build-egress: ## Build Go filtering proxy
+	source "$(ROOT)/scripts/common.sh"
+	podman build --http-proxy=false -t "$$PROXY_IMAGE" egress
+
+vpn-build: ## Build the configured bundled VPN provider
+	source "$(ROOT)/scripts/common.sh"
+	[[ "$$VPN_PROVIDER" == amnezia ]] || die "Build custom provider separately"
+	podman build --http-proxy=false -t "$$VPN_IMAGE" vpn/amnezia
+
+password: ## Set the RDP password interactively
+	source "$(ROOT)/scripts/common.sh"
+	source scripts/desktop.sh
+	password
+
+network-ensure: ## Create or validate the internal network
+	source "$(ROOT)/scripts/common.sh"
+	network
+
+up: ## Recreate desktop, configured egress and local RDP relay
+	source "$(ROOT)/scripts/common.sh"
+	source scripts/desktop.sh
+	source scripts/egress.sh
+	desktop_prepare
+	egress "$$EGRESS_MODE"
+	desktop_start
+	relay
+	echo "Remmina RDP: 127.0.0.1:$$RDP_PORT, user dev"
+
+down: ## Stop relay and remove runtime containers; keep all data
+	source "$(ROOT)/scripts/common.sh"
+	source scripts/desktop.sh
+	stop_relay
+	remove "$$NAME"
+	remove "$$PROXY"
+	remove "$$VPN"
+
+egress: ## Apply EGRESS_MODE from config.sh without restarting desktop
+	source "$(ROOT)/scripts/common.sh"
+	source scripts/egress.sh
+	egress "$$EGRESS_MODE"
+
+egress-direct: ## Switch to filtered direct internet
+egress-vpn: ## Switch to VPN-only egress
+egress-offline: ## Disable external egress
+
+egress-direct egress-vpn egress-offline:
+	source "$(ROOT)/scripts/common.sh"
+	source scripts/egress.sh
+	egress "$(patsubst egress-%,%,$@)"
+
+shell: ## Open a shell as the unprivileged desktop user
+	source "$(ROOT)/scripts/common.sh"
+	podman exec -it --user dev --env HOME=/home/dev "$$NAME" bash -l
+
+logs: ## Follow logs (override SERVICE to inspect proxy or VPN)
+	source "$(ROOT)/scripts/common.sh"
+	podman logs -f "$$SERVICE"
+
+status: ## Show runtime containers and local relay
+	source "$(ROOT)/scripts/common.sh"
+	podman ps -a --filter 'name=safe-space'
+	systemctl --user status "$$RELAY" --no-pager || true
+
+fingerprint: ## Print the RDP TLS certificate fingerprint
+	source "$(ROOT)/scripts/common.sh"
+	podman exec "$$NAME" openssl x509 -in /run/xrdp/safe-space.crt -noout -fingerprint -sha256
+
+check: ## Run live desktop and network smoke tests
+	source "$(ROOT)/scripts/common.sh"
+	bash tests/smoke.sh "$$RDP_PORT" "$$NETWORK" "$$PROXY_IP"
+
+check-vpn: ## Interrupt VPN and verify no fallback; restart adapter after test
+	source "$(ROOT)/scripts/common.sh"
+	bash tests/vpn-failure.sh "$$PROXY_IP" "$$NETWORK" "$$TRANSIT"
+
+test: ## Run static tests without Podman, VPN or RDP
+	cd "$(ROOT)"
+	for f in config.example.sh scripts/*.sh container/*.sh tests/*.sh; do bash -n "$$f"; done
+	python3 -m unittest discover -s tests -p 'test_*.py'
+	cd egress
+	go test -race ./...
+	go vet ./...

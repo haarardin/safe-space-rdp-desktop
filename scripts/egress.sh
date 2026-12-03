@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Sourced by the Makefile; not a standalone launcher.
+egress() {
+    local mode=$1 blocked
+    [[ $mode == direct || $mode == vpn || $mode == offline ]] || die "Use direct, vpn or offline"
+    # Remove old route first. A failed switch never restores direct egress.
+    remove "$PROXY"
+    remove "$VPN"
+    network
+    [[ $mode != offline ]] || { echo "Offline: no egress gateway"; return; }
+    podman image exists "$PROXY_IMAGE" || die "Run make build first"
+    python3 scripts/networks.py ensure "$UPLINK" "$UPLINK_SUBNET" outbound
+    blocked=$(python3 scripts/networks.py blocks "${EXTRA_BLOCK_CIDRS[@]}")
+    local opts=(--network "$NETWORK:ip=$PROXY_IP")
+    local vars=(-e "MODE=$mode" -e "LISTEN=$PROXY_IP:3128" -e "CLIENT_SUBNET=$INTERNAL_SUBNET"
+                -e "BLOCK_CIDRS=$blocked" -e "DNS_IP=$DNS_IP")
+    if [[ $mode == vpn ]]; then
+        python3 scripts/networks.py ensure "$TRANSIT" "$TRANSIT_SUBNET" internal
+        [[ -s "$VPN_CONFIG" ]] || die "Missing VPN_CONFIG"
+        podman image exists "$VPN_IMAGE" || die "Build provider: make vpn-build"
+        local args=() arg
+        case "$VPN_PROVIDER" in
+            amnezia) args=(-config /run/secrets/vpn-config -socks-listen "$VPN_IP:1080" -http-listen "") ;;
+            custom)
+                for arg in "${VPN_ARGS[@]}"; do
+                    arg=${arg//@TRANSIT_IP@/$VPN_IP}
+                    args+=("${arg//@CONFIG@/\/run\/secrets\/vpn-config}")
+                done
+                ;;
+            *) die "Unknown VPN_PROVIDER" ;;
+        esac
+        podman secret create --replace "$VPN_SECRET" "$VPN_CONFIG" >/dev/null
+        podman run -d --name "$VPN" --network "$TRANSIT:ip=$VPN_IP" --network "$UPLINK" \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 \
+            --read-only --http-proxy=false --no-hosts \
+            --secret "$VPN_SECRET,target=vpn-config,uid=65532,gid=65532,mode=0400" \
+            "$VPN_IMAGE" "${args[@]}" >/dev/null
+        validate_attachment "$VPN" "$TRANSIT" "$UPLINK"
+        opts+=(--network "$TRANSIT")
+        vars+=(-e "SOCKS_UPSTREAM=$VPN_IP:1080" -e "TRANSIT_SUBNET=$TRANSIT_SUBNET")
+    else
+        opts+=(--network "$UPLINK")
+    fi
+    if ! podman run -d --name "$PROXY" "${opts[@]}" "${vars[@]}" \
+        --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+        --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 \
+        --read-only --http-proxy=false --no-hosts "$PROXY_IMAGE" >/dev/null; then
+        remove "$VPN"; die "Proxy startup failed; no egress"
+    fi
+    if [[ $mode == vpn ]]; then
+        if ! validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || ! no_default "$PROXY"; then remove "$PROXY"; remove "$VPN"; die "Bad VPN proxy topology"; fi
+    else
+        if ! validate_attachment "$PROXY" "$NETWORK" "$UPLINK"; then remove "$PROXY"; die "Bad direct proxy topology"; fi
+    fi
+    echo "Egress mode: $mode"
+}

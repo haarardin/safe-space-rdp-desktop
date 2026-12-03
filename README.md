@@ -6,17 +6,17 @@ Rootless Podman workstation: Debian 13 + XFCE + XRDP, Remmina audio input/output
 
 ```bash
 sudo apt update
-sudo apt install podman netavark aardvark-dns uidmap slirp4netns passt iproute2 python3 openssl curl socat remmina remmina-plugin-rdp
+sudo apt install make podman netavark aardvark-dns uidmap slirp4netns passt iproute2 python3 openssl curl socat remmina remmina-plugin-rdp
 git clone https://github.com/haarardin/safe-space-rdp-desktop.git
 cd safe-space-rdp-desktop
 cp config.example.sh config.sh
-./safe-space build
-./safe-space password
-./safe-space up
-./safe-space fingerprint
+make build
+make password
+make up
+make fingerprint
 ```
 
-Run as your regular user. Rootless Podman and a working user systemd session are required. The desktop image runs XRDP/PAM services as container root (mapped to a subordinate host UID), while dev is mapped to your host UID/GID with keep-id. No privileged mode, NET_ADMIN, host networking, host Podman socket or host audio sockets.
+Run as your regular user. Run `make help` to list targets. The Makefile declares the lifecycle explicitly; shared configuration and network/desktop/egress helpers are in scripts/. Rootless Podman and a working user systemd session are required. The desktop image runs XRDP/PAM services as container root (mapped to a subordinate host UID), while dev is mapped to your host UID/GID with keep-id. No privileged mode, NET_ADMIN, host networking, host Podman socket or host audio sockets.
 
 Remmina: RDP, 127.0.0.1:3389, user dev, Xorg, dynamic resolution; Advanced sound local, microphone sys:pulse. Verify the TLS fingerprint before accepting the certificate; it changes on each container start. For remote use, SSH tunnel to host loopback. Drive redirection is disabled; clipboard is enabled.
 
@@ -43,12 +43,12 @@ offline:
 The desktop always joins only safe-space-rdp-internal. No ports are published by containers. A dedicated transit network is internal and never joined by the desktop. In direct mode the gateway alone has the uplink; in VPN mode the gateway has only the two internal networks, while the VPN adapter alone has the uplink. The gateway binds its listener only to its desktop-side IPv4 address. The VPN adapter must bind SOCKS5 to its transit address only. All bridges are created with isolate=true; the launcher validates driver, internal flag, IPv6 disabled, exact private /24, labels and overlap. Never silently reuse an old unrestricted bridge.
 
 ```bash
-./safe-space egress offline
-./safe-space egress direct
-./safe-space egress vpn
+make egress-offline
+make egress-direct
+make egress-vpn
 ```
 
-Switching replaces only the egress containers, not the desktop or RDP session. Existing external connections break when switching. The selected EGRESS_MODE in config.sh is used on the next up. Set it to vpn to retain VPN-only startup; a failed VPN start never falls back to direct. No automatic container restart is configured.
+Switching replaces only the egress containers, not the desktop or RDP session. Existing external connections break when switching. The selected EGRESS_MODE in config.sh is used on the next `make up` (or `make egress`). Set it to vpn to retain VPN-only startup; a failed VPN start never falls back to direct. No automatic container restart is configured.
 
 The Go proxy implements HTTP forwarding and CONNECT for public IPv4 TCP. It denies special-use IPv4, private LAN, CGNAT, link-local and host route destinations; all IPv6 is denied. It resolves DNS over TCP using a public numeric resolver and rejects any mixed public/private A answer, then dials only the validated numeric IP. In VPN mode both DNS and application connections use the same SOCKS5 transport; no direct dial fallback is implemented. No HTTP proxy environment is inherited by the egress containers. GUI Firefox policy, PAM environment and shell proxy variables are configured; NO_PROXY includes common local peer names. For other native peer tools explicitly bypass the proxy. This is intentionally proxy-only egress: arbitrary UDP, QUIC, raw SIP/RTP/STUN/TURN UDP, ICMP and non-proxy-aware applications cannot reach the internet. Native TCP/UDP between trusted internal peers is still possible. A separate routed VPN mode for general IP/UDP traffic is not implemented.
 
@@ -67,8 +67,8 @@ VPN_PROVIDER=amnezia
 VPN_CONFIG="$HOME/.config/safe-space/awg.conf"
 VPN_IMAGE=localhost/safe-space-amnezia:local
 
-./safe-space vpn-build
-./safe-space egress vpn
+make vpn-build
+make egress-vpn
 ```
 
 For another VPN implementation set VPN_PROVIDER=custom, VPN_IMAGE to your locally built/reviewed image, and VPN_ARGS to its command args. Tokens @TRANSIT_IP@ and @CONFIG@ are replaced with the adapter transit address and mounted secret path. The image must run as UID/GID 65532 without capabilities/devices, provide unauthenticated SOCKS5 TCP CONNECT by numeric IPv4 at @TRANSIT_IP@:1080, and never dial forwarded traffic outside its tunnel. Its own endpoint connection is necessarily on the uplink. Other VPN clients requiring TUN or NET_ADMIN are not currently supported by this restricted adapter contract. Changing providers does not require desktop rebuild. No arbitrary Podman options or host sockets are exposed.
@@ -84,7 +84,7 @@ Peers are in the same trust zone. Do not dual-home arbitrary peers, publish peer
 
 ## Development and storage
 
-Edit packages/extra.txt and run build then up. The default list contains Go, gopls, Delve, GStreamer/CGO/WebRTC plugins, SIP tools, C/C++, Python, Node, Git, database clients and Firefox. Distribution versions, not pinned upstream SDKs.
+Edit packages/extra.txt and run `make build-desktop` then `make up`. The default list contains Go, gopls, Delve, GStreamer/CGO/WebRTC plugins, SIP tools, C/C++, Python, Node, Git, database clients and Firefox. Distribution versions, not pinned upstream SDKs.
 
 | Host | Container | Access |
 |---|---|---|
@@ -106,14 +106,14 @@ up recreates the desktop (closing the old session); down removes only this proje
 ## Tests
 
 ```bash
-./safe-space check
-LAN_TEST_URL=http://192.168.1.1 ./safe-space check  # actual reachable LAN HTTP service
-./safe-space status
-./safe-space logs safe-space-egress
-./safe-space logs safe-space-vpn
+make check
+LAN_TEST_URL=http://192.168.1.1 make check  # actual reachable LAN HTTP service
+make status
+make logs SERVICE=safe-space-egress
+make logs SERVICE=safe-space-vpn
 ```
 
-Check uses real RDP negotiation, rejects direct egress, tests proxy HTTP/CONNECT denial, internet when enabled and peer DNS/HTTP. Test offline as well. For VPN, compare exit IP before/after, then run ./safe-space check-vpn to interrupt the VPN and verify both DNS-name and literal-IP egress fail. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
+Check uses real RDP negotiation, rejects direct egress, tests proxy HTTP/CONNECT denial, internet when enabled and peer DNS/HTTP. Test offline as well. For VPN, compare exit IP before/after, then run make check-vpn to interrupt the VPN and verify both DNS-name and literal-IP egress fail. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
 
 From RDP terminal:
 ```bash

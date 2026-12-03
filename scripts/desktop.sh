@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Sourced by the Makefile; not a standalone launcher.
+storage() {
+    mkdir -p "$DATA_DIR"/{home,workspace,references}
+    chmod 0700 "$DATA_DIR/home"
+}
+password() {
+    ! running "$NAME" || die "Run make down before changing the RDP password."
+    local first second hash
+    read -rsp 'RDP password (at least 12 characters): ' first; echo
+    read -rsp 'Repeat password: ' second; echo
+    [[ ${#first} -ge 12 && "$first" == "$second" ]] || die "Passwords differ or too short"
+    hash=$(printf '%s\n' "$first" | openssl passwd -6 -stdin)
+    unset first second
+    podman secret create --replace "$SECRET" - <<<"$hash" >/dev/null
+}
+stop_relay() { systemctl --user stop "$RELAY" 2>/dev/null || true; }
+relay() {
+    stop_relay
+    systemd-run --user --unit="$RELAY" --collect --property=Restart=on-failure \
+        "$(command -v socat)" "TCP4-LISTEN:$RDP_PORT,bind=127.0.0.1,reuseaddr,fork" \
+        "EXEC:$(command -v podman) exec -i --user dev $NAME nc 127.0.0.1 3389,nofork"
+}
+desktop_prepare() {
+    network
+    storage
+    podman image exists "$IMAGE" || die "Run make build first"
+    podman secret inspect "$SECRET" >/dev/null || die "Run make password first"
+    mounts=(-v "$DATA_DIR/home:/home/dev:rw" -v "$DATA_DIR/workspace:/workspace:rw" -v "$DATA_DIR/references:/references:ro")
+    local spec src dst mode rest
+    for spec in "${MOUNTS[@]}"; do
+        IFS='|' read -r src dst mode rest <<<"$spec"
+        [[ -n "$src" && -z "$rest" && "$dst" =~ ^/mnt/[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ && ( "$mode" == ro || "$mode" == rw ) ]] || die "Invalid mount: $spec"
+        src=$(realpath -e -- "$src")
+        [[ "$src" != / && "$src" != *:* && "$src" != /run && "$src" != /run/* && "$src" != /proc && "$src" != /proc/* && "$src" != /sys && "$src" != /sys/* && "$src" != /dev && "$src" != /dev/* ]] || die "Unsafe mount: $src"
+        mounts+=(-v "$src:$dst:$mode")
+    done
+    stop_relay
+    remove "$NAME"
+}
+desktop_start() {
+    local proxy="http://$PROXY_IP:3128"
+    local no_proxy="localhost,127.0.0.1,::1,postgres,redis,safe-redis"
+    local proxy_env=(-e "http_proxy=$proxy" -e "https_proxy=$proxy" -e "HTTP_PROXY=$proxy" -e "HTTPS_PROXY=$proxy"
+                     -e "no_proxy=$no_proxy" -e "NO_PROXY=$no_proxy" -e "SAFE_PROXY_IP=$PROXY_IP")
+    podman run -d --name "$NAME" --hostname workstation --init \
+        --userns=keep-id:uid=1000,gid=1000 --user 0:0 \
+        --network "$NETWORK" --no-hosts --http-proxy=false \
+        --cpus "$CPUS" --memory "$MEMORY" --shm-size "$SHM_SIZE" \
+        --pids-limit 4096 --cap-drop NET_RAW --cap-drop MKNOD \
+        --security-opt no-new-privileges --secret "$SECRET,target=rdp-password-hash,mode=0400" \
+        "${proxy_env[@]}" "${mounts[@]}" "$IMAGE" >/dev/null
+    if ! validate_attachment "$NAME" "$NETWORK" || ! no_default "$NAME"; then
+        remove "$NAME"; die "Unsafe desktop network"
+    fi
+}
