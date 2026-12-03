@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+ROOT=$PWD
+[[ $EUID != 0 ]] || { echo "Run as your normal user; sudo is used internally." >&2; exit 1; }
+RDP_PORT=3389 CPUS=6 MEMORY=8g SHM_SIZE=2g DATA_DIR=./data
+MOUNTS=() EXTRA_BLOCK_CIDRS=()
+[[ ! -f config.sh ]] || source config.sh
+DATA_DIR=$(realpath -m -- "$DATA_DIR")
+P=(sudo podman)
+NAME=safe-space-rdp-desktop
+IMAGE=localhost/safe-space-rdp-desktop:local
+NETWORK=safe-space-rdp
+SECRET=safe-space-rdp-password
+BRIDGE=ssrdp0
+SUBNET=10.253.87.0/24
+GATEWAY=10.253.87.1
+
+die() { echo "$*" >&2; exit 1; }
+exists() { "${P[@]}" container exists "$NAME"; }
+running() { [[ $("${P[@]}" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null) == true ]]; }
+guard() {
+    local rules
+    # Do not silently continue if route enumeration or rule generation fails.
+    rules=$(python3 scripts/firewall.py "${EXTRA_BLOCK_CIDRS[@]}")
+    printf '%s\n' "$rules" | sudo nft -c -f -
+    printf '%s\n' "$rules" | sudo nft -f -
+}
+network() {
+    [[ $("${P[@]}" info --format '{{.Host.NetworkBackend}}') == netavark ]] ||
+        die "Netavark is required."
+    python3 scripts/firewall.py --check-overlap
+    guard
+    if ! "${P[@]}" network exists "$NETWORK"; then
+        "${P[@]}" network create --driver bridge --interface-name "$BRIDGE" \
+            --subnet "$SUBNET" --gateway "$GATEWAY" \
+            --dns 1.1.1.1 --dns 9.9.9.9 "$NETWORK"
+    fi
+    # Reject an existing network with the same name but incompatible configuration.
+    "${P[@]}" network inspect "$NETWORK" | python3 -c '
+import json,sys
+n=json.load(sys.stdin)[0]
+assert n["driver"]=="bridge" and n["network_interface"]=="ssrdp0", n
+assert n["subnets"]==[{"subnet":"10.253.87.0/24","gateway":"10.253.87.1"}], n
+assert n["dns_enabled"] and not n["ipv6_enabled"] and not n["internal"], n
+assert set(n.get("network_dns_servers",[]))=={"1.1.1.1","9.9.9.9"}, n
+'
+}
+storage() {
+    mkdir -p "$DATA_DIR"/{home,workspace,references}
+    chmod 0700 "$DATA_DIR/home"
+}
+password() {
+    ! running || die "Run down before changing the RDP password."
+    local first second
+    read -rsp 'RDP password (at least 12 characters): ' first; echo
+    read -rsp 'Repeat password: ' second; echo
+    [[ ${#first} -ge 12 && "$first" == "$second" ]] || die "Passwords differ or are too short."
+    local hash
+    hash=$(printf '%s\n' "$first" | openssl passwd -6 -stdin)
+    unset first second
+    "${P[@]}" secret create --replace "$SECRET" - <<<"$hash" >/dev/null
+}
+build() {
+    network
+    "${P[@]}" build --network "$NETWORK" --http-proxy=false \
+        --build-arg "DEV_UID=$(id -u)" --build-arg "DEV_GID=$(id -g)" \
+        -t "$IMAGE" .
+}
+up() {
+    network
+    storage
+    [[ $RDP_PORT =~ ^[0-9]+$ ]] && (( 10#$RDP_PORT >= 1024 && 10#$RDP_PORT <= 65535 )) ||
+        die "RDP_PORT must be 1024–65535."
+    "${P[@]}" image exists "$IMAGE" || die "Run ./safe-space build first."
+    "${P[@]}" secret inspect "$SECRET" >/dev/null || die "Run ./safe-space password first."
+    local mounts=(
+        -v "$DATA_DIR/home:/home/dev:rw"
+        -v "$DATA_DIR/workspace:/workspace:rw"
+        -v "$DATA_DIR/references:/references:ro"
+    )
+    local spec src dst mode rest
+    for spec in "${MOUNTS[@]}"; do
+        IFS='|' read -r src dst mode rest <<<"$spec"
+        [[ -n "$src" && -z "$rest" && "$dst" =~ ^/mnt/[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ && ( "$mode" == ro || "$mode" == rw ) ]] ||
+            die "Invalid mount: $spec (use source|/mnt/name|ro or rw)"
+        src=$(realpath -e -- "$src")
+        [[ "$src" != / && "$src" != *:* && "$src" != /run && "$src" != /run/* && "$src" != /proc && "$src" != /proc/* && "$src" != /sys && "$src" != /sys/* && "$src" != /dev && "$src" != /dev/* ]] ||
+            die "Unsafe mount source: $src"
+        mounts+=(-v "$src:$dst:$mode")
+    done
+    # Explicit up recreates the desktop; no automatic restart without firewall setup.
+    if exists; then "${P[@]}" rm -f "$NAME"; fi
+    "${P[@]}" run -d --name "$NAME" --hostname workstation --init \
+        --network "$NETWORK" --http-proxy=false \
+        --publish "127.0.0.1:$RDP_PORT:3389/tcp" \
+        --cpus "$CPUS" --memory "$MEMORY" --shm-size "$SHM_SIZE" \
+        --pids-limit 4096 --cap-drop NET_RAW --cap-drop MKNOD \
+        --security-opt no-new-privileges \
+        --secret "$SECRET,target=rdp-password-hash" \
+        "${mounts[@]}" "$IMAGE"
+    echo "Remmina RDP: 127.0.0.1:$RDP_PORT, user dev"
+}
+case "${1:-help}" in
+    build) build ;;
+    password) password ;;
+    up) up ;;
+    down) if exists; then "${P[@]}" rm -f "$NAME"; fi ;;
+    firewall) network ;;
+    shell) "${P[@]}" exec -it --user dev --env HOME=/home/dev --env 'PATH=/home/dev/go/bin:/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' "$NAME" bash -l ;;
+    logs) "${P[@]}" logs -f "$NAME" ;;
+    status) "${P[@]}" ps -a --filter "name=$NAME"; sudo nft list table inet safe_space_rdp ;;
+    fingerprint) "${P[@]}" exec "$NAME" openssl x509 -in /run/xrdp/safe-space.crt -noout -fingerprint -sha256 ;;
+    check) exec bash tests/smoke.sh "$RDP_PORT" ;;
+    help|-h|--help) echo 'Usage: ./safe-space {build|password|up|down|firewall|shell|logs|status|fingerprint|check}' ;;
+    *) die "Unknown command: $1" ;;
+esac

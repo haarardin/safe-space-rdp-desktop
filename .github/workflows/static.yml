@@ -1,0 +1,12 @@
+name: Static checks
+on: [push, pull_request]
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n safe-space config.example.sh container/*.sh tests/smoke.sh
+      - run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - run: python3 scripts/firewall.py > /tmp/safe-space.nft
+      - run: sudo apt-get update && sudo apt-get install -y nftables
+      - run: sudo nft -c -f /tmp/safe-space.nft
