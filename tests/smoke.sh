@@ -37,5 +37,12 @@ curl -fsS --max-time 3 http://10.253.87.1:18081/ >/dev/null
 if run curl -fsS --max-time 3 http://10.253.87.1:18081/ >/dev/null 2>&1; then
     echo "FAIL: host service reachable from desktop" >&2; exit 1
 fi
+if [[ -n "${LAN_TEST_URL:-}" ]]; then
+    curl -fsS --max-time 5 "$LAN_TEST_URL" >/dev/null
+    if run curl -fsS --max-time 5 "$LAN_TEST_URL" >/dev/null 2>&1; then
+        echo "FAIL: LAN test URL reachable from desktop" >&2; exit 1
+    fi
+    echo "PASS: LAN test URL blocked."
+fi
 echo "PASS: local RDP TCP, internet, Go, GStreamer, peer DNS/HTTP, host listener blocked."
 echo "Still test a known reachable LAN service and RDP microphone/speaker interactively."

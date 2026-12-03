@@ -7,6 +7,7 @@ RDP_PORT=3389 CPUS=6 MEMORY=8g SHM_SIZE=2g DATA_DIR=./data
 MOUNTS=() EXTRA_BLOCK_CIDRS=()
 [[ ! -f config.sh ]] || source config.sh
 DATA_DIR=$(realpath -m -- "$DATA_DIR")
+[[ "$DATA_DIR" != *:* ]] || { echo "DATA_DIR cannot contain a colon" >&2; exit 1; }
 P=(sudo podman)
 NAME=safe-space-rdp-desktop
 IMAGE=localhost/safe-space-rdp-desktop:local
@@ -97,7 +98,7 @@ up() {
         --cpus "$CPUS" --memory "$MEMORY" --shm-size "$SHM_SIZE" \
         --pids-limit 4096 --cap-drop NET_RAW --cap-drop MKNOD \
         --security-opt no-new-privileges \
-        --secret "$SECRET,target=rdp-password-hash" \
+        --secret "$SECRET,target=rdp-password-hash,mode=0400" \
         "${mounts[@]}" "$IMAGE"
     echo "Remmina RDP: 127.0.0.1:$RDP_PORT, user dev"
 }

@@ -60,7 +60,7 @@ This explicitly recreates the container and closes the old desktop session. Pack
 | data/references | /references | read-only |
 | optional config.sh MOUNTS | /mnt/name | explicit ro or rw |
 
-Set DATA_DIR to a separate disk if desired. Back up these directories outside the project. Additional mounts use `source|/mnt/name|ro` or `rw`, e.g.:
+Set DATA_DIR to an absolute path outside the repository on a separate disk if desired. Keep custom data directories outside the build context and Git. Back up these directories outside the project. Additional mounts use `source|/mnt/name|ro` or `rw`, e.g.:
 
 ```bash
 MOUNTS=(
@@ -85,7 +85,7 @@ Fixed named rootful bridge `safe-space-rdp`, interface `ssrdp0`, IPv4 subnet `10
 Attach a trusted companion container to the same **rootful** network, for example:
 
 ```bash
-sudo podman run -d --name safe-redis --network safe-space-rdp docker.io/library/redis:7-alpine
+sudo podman run -d --name safe-redis --network safe-space-rdp --cap-drop NET_RAW --security-opt no-new-privileges docker.io/library/redis:7-alpine
 # Inside the desktop:
 redis-cli -h safe-redis ping
 ```
@@ -110,6 +110,6 @@ Add router WAN/public IPs or other site-specific destinations to EXTRA_BLOCK_CID
 
 Down removes only the workstation container, not data, network, firewall, password or peers. Password is entered interactively and stored as a SHA-512 crypt hash in a Podman secret (root-owned Podman storage); to change it, down, password, up. The repository does not contain passwords.
 
-Static checks: `bash -n safe-space config.example.sh container/*.sh tests/smoke.sh` and `python3 -m unittest discover -s tests`. The smoke test checks local RDP TCP, public HTTPS, development tools, peer name resolution/HTTP and denial of a live host listener. It requires the default development package list and a free host port 18081. Before daily use, also test against a real reachable LAN service (e.g. router UI), verify no IPv6 route, record and play audio, disconnect/reconnect, and rebuild with a marker in /home/dev and /workspace.
+Static checks: `for f in safe-space config.example.sh container/*.sh tests/smoke.sh; do bash -n "$f" || exit; done` and `python3 -m unittest discover -s tests`. The smoke test checks local RDP TCP, public HTTPS, development tools, peer name resolution/HTTP and denial of a live host listener. It requires the default development package list and a free host port 18081. For a real reachable LAN HTTP(S) service, run `LAN_TEST_URL=http://192.168.1.1 ./safe-space check` with your actual router address. The test requires the URL to respond successfully from the host and fail from the container. Before daily use, also verify no IPv6 route, record and play audio, disconnect/reconnect, and rebuild with a marker in /home/dev and /workspace.
 
 This version has not yet been runtime-tested in a real Debian/Podman/Remmina environment. In particular XRDP/PAM/Xorg permissions, PipeWire source/sink creation, Netavark firewall interaction and persistent session reconnection need validation before security-sensitive use.
