@@ -6,6 +6,14 @@ hash=$(cat "$secret")
 [[ "$hash" == '$6$'* ]] || { echo "Invalid password hash" >&2; exit 1; }
 usermod -p "$hash" dev
 unset hash
+# PAM sessions and GUI applications must receive the proxy even if sesman
+# does not preserve the service process environment.
+[[ "${SAFE_PROXY_IP:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+proxy="http://$SAFE_PROXY_IP:3128"
+printf 'HTTP_PROXY="%s"\nHTTPS_PROXY="%s"\nhttp_proxy="%s"\nhttps_proxy="%s"\nNO_PROXY="%s"\nno_proxy="%s"\n' \
+    "$proxy" "$proxy" "$proxy" "$proxy" "${NO_PROXY:-localhost,127.0.0.1}" "${NO_PROXY:-localhost,127.0.0.1}" >/etc/environment
+mkdir -p /etc/firefox/policies
+printf '{"policies":{"Proxy":{"Mode":"manual","HTTPProxy":"%s:3128","SSLProxy":"%s:3128","Passthrough":"localhost,127.0.0.1,::1","Locked":true},"DisableFirefoxStudies":true}}\n' "$SAFE_PROXY_IP" "$SAFE_PROXY_IP" >/etc/firefox/policies/policies.json
 uid=$(id -u dev)
 gid=$(id -g dev)
 # Never recursively chown a host bind mount.

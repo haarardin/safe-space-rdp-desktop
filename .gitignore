@@ -1,4 +1,6 @@
 /config.sh
 /data/
-/__pycache__/
+/vpn.conf
+/*.vpn
+/.state/
 **/__pycache__/

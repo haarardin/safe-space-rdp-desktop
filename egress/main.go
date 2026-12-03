@@ -1,0 +1,142 @@
+package main
+
+import (
+ "context"
+ "encoding/binary"
+ "errors"
+ "io"
+ "log"
+ "net"
+ "net/http"
+ "net/netip"
+ "os"
+ "strconv"
+ "strings"
+ "time"
+)
+
+const reserved = "0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/3"
+var denied = errors.New("destination denied")
+type dialFunc func(context.Context, string, string) (net.Conn, error)
+type policy struct {
+ blocked []netip.Prefix
+ resolve func(context.Context, string, string) ([]netip.Addr,error)
+ dial dialFunc
+}
+func (p *policy) allowed(ip netip.Addr) bool {
+ if !ip.Is4() || !ip.IsGlobalUnicast() { return false }
+ for _, n := range p.blocked { if n.Contains(ip) { return false } }
+ return true
+}
+func (p *policy) target(ctx context.Context, address string) (string,error) {
+ host, port, err := net.SplitHostPort(address)
+ if err != nil { return "", denied }
+ n, err := strconv.Atoi(port)
+ if err != nil || n < 1 || n > 65535 { return "", denied }
+ var ips []netip.Addr
+ if ip, e := netip.ParseAddr(host); e == nil { ips = []netip.Addr{ip} } else {
+  if strings.ContainsAny(host, "%/\\@") || !strings.Contains(strings.TrimSuffix(host,"."),".") { return "", denied }
+  ips, err = p.resolve(ctx,"ip4",strings.TrimSuffix(host,".")+".")
+  if err != nil { return "", err }
+ }
+ if len(ips)==0 { return "", denied }
+ // Reject mixed public/private answers. Dial only the vetted IP, never the hostname.
+ for _, ip := range ips { if !p.allowed(ip) { return "", denied } }
+ return net.JoinHostPort(ips[0].String(),strconv.Itoa(n)),nil
+}
+func (p *policy) connect(ctx context.Context, _ string, address string) (net.Conn,error) {
+ target, err := p.target(ctx,address)
+ if err != nil { return nil,err }
+ return p.dial(ctx,"tcp4",target)
+}
+func writeAll(w io.Writer,b []byte) error {
+ for len(b)>0 { n,e:=w.Write(b); if e!=nil{return e}; if n==0{return io.ErrShortWrite}; b=b[n:] }
+ return nil
+}
+// Only numeric IPv4 destinations. No hostname resolution by the upstream.
+func socksDial(upstream string) dialFunc {
+ return func(ctx context.Context,_ string,address string)(net.Conn,error){
+  h,p,e:=net.SplitHostPort(address); if e!=nil{return nil,e}
+  ip,e:=netip.ParseAddr(h); if e!=nil||!ip.Is4(){return nil,denied}
+  port,e:=strconv.ParseUint(p,10,16); if e!=nil||port==0{return nil,denied}
+  d:=net.Dialer{Timeout:10*time.Second}
+  c,e:=d.DialContext(ctx,"tcp4",upstream); if e!=nil{return nil,e}
+  ok:=false; defer func(){if !ok{c.Close()}}()
+  deadline:=time.Now().Add(20*time.Second)
+  if t,has:=ctx.Deadline();has&&t.Before(deadline){deadline=t}
+  if e=c.SetDeadline(deadline);e!=nil{return nil,e}
+  if e=writeAll(c,[]byte{5,1,0});e!=nil{return nil,e}
+  var reply [2]byte
+  if _,e=io.ReadFull(c,reply[:]);e!=nil{return nil,e}
+  if reply!=[2]byte{5,0}{return nil,errors.New("SOCKS authentication negotiation failed")}
+  a:=ip.As4(); req:=[]byte{5,1,0,1,a[0],a[1],a[2],a[3],0,0}
+  binary.BigEndian.PutUint16(req[8:],uint16(port))
+  if e=writeAll(c,req);e!=nil{return nil,e}
+  var hdr [4]byte
+  if _,e=io.ReadFull(c,hdr[:]);e!=nil{return nil,e}
+  if hdr[0]!=5||hdr[1]!=0||hdr[2]!=0{return nil,errors.New("SOCKS CONNECT failed")}
+  var size int
+  switch hdr[3]{case 1:size=4;case 4:size=16;case 3:var l [1]byte;if _,e=io.ReadFull(c,l[:]);e!=nil{return nil,e};size=int(l[0]);default:return nil,errors.New("invalid SOCKS response")}
+  if _,e=io.CopyN(io.Discard,c,int64(size+2));e!=nil{return nil,e}
+  if e=c.SetDeadline(time.Time{});e!=nil{return nil,e}
+  ok=true;return c,nil
+ }
+}
+func stripHop(h http.Header){
+ for _, v:=range h.Values("Connection"){for _,n:=range strings.Split(v,","){h.Del(strings.TrimSpace(n))}}
+ for _,n:=range []string{"Connection","Proxy-Connection","Keep-Alive","Proxy-Authenticate","Proxy-Authorization","TE","Trailer","Transfer-Encoding","Upgrade"}{h.Del(n)}
+}
+func handler(p *policy,clients netip.Prefix) http.Handler {
+ transport:=&http.Transport{Proxy:nil,DialContext:p.connect,DisableKeepAlives:true,ResponseHeaderTimeout:30*time.Second}
+ return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  host,_,e:=net.SplitHostPort(r.RemoteAddr); ip,e2:=netip.ParseAddr(host)
+  if e!=nil||e2!=nil||!clients.Contains(ip){http.Error(w,"forbidden client",403);return}
+  if r.Method==http.MethodConnect {
+   c,e:=p.connect(r.Context(),"tcp",r.Host)
+   if e!=nil{proxyError(w,e);return}
+   defer c.Close()
+   hijacker,ok:=w.(http.Hijacker);if !ok{http.Error(w,"unsupported",500);return}
+   client,buf,e:=hijacker.Hijack();if e!=nil{return};defer client.Close()
+   if _,e=buf.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n");e!=nil{return}
+   if e=buf.Flush();e!=nil{return}
+   // Bound abandoned tunnels, including when either peer disappears.
+   deadline:=time.Now().Add(12*time.Hour);client.SetDeadline(deadline);c.SetDeadline(deadline)
+   done:=make(chan struct{},2)
+   go func(){io.Copy(c,buf);if x,ok:=c.(interface{CloseWrite()error});ok{x.CloseWrite()};done<-struct{}{}}()
+   go func(){io.Copy(client,c);if x,ok:=client.(interface{CloseWrite()error});ok{x.CloseWrite()};done<-struct{}{}}()
+   <-done; <-done;return
+  }
+  if r.URL.Scheme!="http"||r.URL.Host==""||r.URL.User!=nil{http.Error(w,"absolute HTTP URL required",400);return}
+  out:=r.Clone(r.Context());out.RequestURI="";out.Host=out.URL.Host
+  stripHop(out.Header)
+  resp,e:=transport.RoundTrip(out);if e!=nil{proxyError(w,e);return};defer resp.Body.Close()
+  stripHop(resp.Header)
+  for k,vs:=range resp.Header{for _,v:=range vs{w.Header().Add(k,v)}}
+  w.WriteHeader(resp.StatusCode);io.Copy(w,resp.Body)
+ })
+}
+func proxyError(w http.ResponseWriter,e error){if errors.Is(e,denied){http.Error(w,"destination denied",403)}else{http.Error(w,"upstream unavailable",502)}}
+func main(){
+ clients,e:=netip.ParsePrefix(os.Getenv("CLIENT_SUBNET"));if e!=nil||!clients.Addr().Is4(){log.Fatal("invalid CLIENT_SUBNET")}
+ listen:=os.Getenv("LISTEN");lh,lp,e:=net.SplitHostPort(listen);lip,e2:=netip.ParseAddr(lh);if e!=nil||e2!=nil||!clients.Contains(lip)||lp!="3128"{log.Fatal("invalid LISTEN")}
+ p:=&policy{}
+ for _,s:=range strings.Fields(reserved+" "+os.Getenv("BLOCK_CIDRS")){n,e:=netip.ParsePrefix(s);if e!=nil||!n.Addr().Is4(){log.Fatal("invalid blocked CIDR: ",s)};p.blocked=append(p.blocked,n)}
+ switch os.Getenv("MODE"){
+ case "direct":d:=&net.Dialer{Timeout:10*time.Second};p.dial=d.DialContext
+ case "vpn":
+  upstream:=os.Getenv("SOCKS_UPSTREAM");h,port,e:=net.SplitHostPort(upstream);ip,e2:=netip.ParseAddr(h)
+  transit,e3:=netip.ParsePrefix(os.Getenv("TRANSIT_SUBNET"))
+  if e!=nil||e2!=nil||e3!=nil||!transit.Contains(ip)||port!="1080"{log.Fatal("invalid VPN upstream")}
+  p.dial=socksDial(upstream)
+ default:log.Fatal("invalid MODE")
+ }
+ dns,e:=netip.ParseAddr(os.Getenv("DNS_IP"));if e!=nil||!p.allowed(dns){log.Fatal("DNS_IP must be a permitted public IPv4")}
+ resolver:=&net.Resolver{PreferGo:true,Dial:func(ctx context.Context,_,_ string)(net.Conn,error){
+  // TCP DNS uses the very same dialer as application traffic.
+  return p.dial(ctx,"tcp4",net.JoinHostPort(dns.String(),"53"))
+ }}
+ p.resolve=resolver.LookupNetIP
+ srv:=&http.Server{Addr:listen,Handler:handler(p,clients),ReadHeaderTimeout:10*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:32768}
+ log.Printf("egress mode=%s listen=%s",os.Getenv("MODE"),listen)
+ log.Fatal(srv.ListenAndServe())
+}

@@ -1,0 +1,8 @@
+FROM docker.io/library/golang:1.25-bookworm AS build
+WORKDIR /src
+COPY go.mod main.go ./
+RUN CGO_ENABLED=0 go build -trimpath -o /egress .
+FROM docker.io/library/debian:13-slim
+COPY --from=build /egress /usr/local/bin/egress
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/egress"]

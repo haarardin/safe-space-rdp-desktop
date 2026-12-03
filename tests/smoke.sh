@@ -1,48 +1,62 @@
 #!/usr/bin/env bash
-# Run only on a trusted host with the desktop already started.
 set -euo pipefail
-P=(sudo podman)
-NAME=safe-space-rdp-desktop
-NETWORK=safe-space-rdp
 PORT=${1:-3389}
-PEER="safe-space-test-$$"
-cleanup() { "${P[@]}" rm -f "$PEER" >/dev/null 2>&1 || true; }
+NETWORK=${2:-safe-space-rdp-internal}
+PROXY_IP=${3:-10.253.87.10}
+NAME=safe-space-rdp-desktop
+PEER=safe-space-test-$$
+cleanup(){ podman rm -f "$PEER" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
-run() { "${P[@]}" exec --user dev "$NAME" "$@"; }
-sudo nft list table inet safe_space_rdp >/dev/null
-for ((i=0;i<30;i++)); do
-    nc -z 127.0.0.1 "$PORT" && break
-    sleep 1
-done
-nc -z 127.0.0.1 "$PORT"
-run curl --fail --max-time 20 https://deb.debian.org/ -o /dev/null
+run(){ podman exec --user dev "$NAME" "$@"; }
+[[ $(podman network inspect -f '{{.Internal}}' "$NETWORK") == true ]]
+podman inspect -f '{{json .NetworkSettings.Networks}}' "$NAME" | python3 -c 'import json,sys; assert set(json.load(sys.stdin))=={sys.argv[1]}' "$NETWORK"
+[[ -z $(run ip -4 route show default) && -z $(run ip -6 route show default) ]]
+# Actual RDP negotiation, not merely the host TCP relay accepting connections.
+python3 - "$PORT" <<'PY'
+import socket,sys,time
+for i in range(30):
+    try:
+        with socket.create_connection(("127.0.0.1",int(sys.argv[1])),3) as s:
+            s.sendall(bytes.fromhex("030000130ee000000000000100080003000000"))
+            reply=s.recv(4)
+            assert len(reply)==4 and reply[:2]==b"\x03\x00",reply
+        break
+    except (OSError,AssertionError):
+        if i==29:raise
+        time.sleep(1)
+PY
+# Exit 0 from curl can mean an HTTP error, not network denial.
+direct_fail(){
+    if run curl --noproxy '*' -ksS --connect-timeout 3 --max-time 5 "$1" -o /dev/null 2>/dev/null; then
+        echo "FAIL: direct destination $1 reachable" >&2; exit 1
+    fi
+}
+direct_fail https://1.1.1.1/
+direct_fail http://169.254.169.254/
+if [[ -n ${LAN_TEST_URL:-} ]]; then
+    curl --noproxy '*' -ksS --max-time 5 "$LAN_TEST_URL" -o /dev/null
+    direct_fail "$LAN_TEST_URL"
+fi
+proxy="http://$PROXY_IP:3128"
+if podman inspect -f '{{.State.Running}}' safe-space-egress 2>/dev/null | grep -qx true; then
+    run curl --noproxy '' -x "$proxy" -fsS --max-time 30 https://example.com/ -o /dev/null
+    for ip in 127.0.0.1 192.168.1.1 169.254.169.254 100.64.0.1; do
+        [[ $(run curl --noproxy '' -x "$proxy" -sS -o /dev/null -w '%{http_code}' --max-time 10 "http://$ip/") == 403 ]]
+        [[ $(run curl --noproxy '' -x "$proxy" -ksS -o /dev/null -w '%{http_connect}' --max-time 10 "https://$ip/" 2>/dev/null || true) == 403 ]]
+    done
+else
+    if run curl --noproxy '' -x "$proxy" -ksS --max-time 5 https://example.com/ -o /dev/null 2>/dev/null; then
+        echo "FAIL: offline proxy reachable" >&2; exit 1
+    fi
+fi
 run go version
 run gst-inspect-1.0 webrtcbin >/dev/null
-"${P[@]}" run -d --name "$PEER" --network "$NETWORK" --user dev \
-    --cap-drop ALL --security-opt no-new-privileges \
-    --entrypoint python3 localhost/safe-space-rdp-desktop:local \
+podman run -d --name "$PEER" --network "$NETWORK" --user dev --cap-drop ALL \
+    --security-opt no-new-privileges --entrypoint python3 localhost/safe-space-rdp-desktop:local \
     -m http.server 18080 --bind 0.0.0.0 >/dev/null
 for ((i=0;i<20;i++)); do
-    if run curl -fsS --max-time 2 "http://$PEER:18080/" >/dev/null; then break; fi
+    if run curl --noproxy '*' -fsS --max-time 2 "http://$PEER:18080/" >/dev/null; then break; fi
     sleep 1
 done
-run curl -fsS --max-time 5 "http://$PEER:18080/" >/dev/null
-# Use a real host listener, not an arbitrary closed port.
-python3 -m http.server 18081 --bind 10.253.87.1 >/dev/null 2>&1 &
-canary=$!
-trap 'kill "$canary" 2>/dev/null || true; cleanup' EXIT
-sleep 1
-kill -0 "$canary"
-curl -fsS --max-time 3 http://10.253.87.1:18081/ >/dev/null
-if run curl -fsS --max-time 3 http://10.253.87.1:18081/ >/dev/null 2>&1; then
-    echo "FAIL: host service reachable from desktop" >&2; exit 1
-fi
-if [[ -n "${LAN_TEST_URL:-}" ]]; then
-    curl -fsS --max-time 5 "$LAN_TEST_URL" >/dev/null
-    if run curl -fsS --max-time 5 "$LAN_TEST_URL" >/dev/null 2>&1; then
-        echo "FAIL: LAN test URL reachable from desktop" >&2; exit 1
-    fi
-    echo "PASS: LAN test URL blocked."
-fi
-echo "PASS: local RDP TCP, internet, Go, GStreamer, peer DNS/HTTP, host listener blocked."
-echo "Still test a known reachable LAN service and RDP microphone/speaker interactively."
+run curl --noproxy '*' -fsS --max-time 5 "http://$PEER:18080/" >/dev/null
+echo "PASS: RDP negotiation, direct egress denial, proxy mode, Go/GStreamer and internal peers"

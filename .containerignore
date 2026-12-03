@@ -1,6 +1,10 @@
 data
 config.sh
+vpn.conf
+*.vpn
 .git
 .github
 tests
 README.md
+egress
+vpn
