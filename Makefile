@@ -72,7 +72,7 @@ rdp-restart: ## Reload RDP bind address and CIDR list (disconnects active RDP)
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
 	source scripts/desktop.sh
-	running "$NAME" || die "Run make up first"
+	running "$$NAME" || die "Run make up first"
 	relay
 
 egress: ## Apply EGRESS_MODE from config.sh without restarting desktop
@@ -95,7 +95,7 @@ vpn-on: ## Enable VPN-only internet from the host; keep desktop/RDP running
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
 	source scripts/egress.sh
-	running "$NAME" || die "Run make up first (EGRESS_MODE=vpn or offline)"
+	running "$$NAME" || die "Run make up first (EGRESS_MODE=vpn or offline)"
 	egress vpn
 	vpn_probe
 
