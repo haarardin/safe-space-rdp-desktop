@@ -56,8 +56,8 @@ up: ## Recreate desktop, configured egress and local RDP relay
 	desktop_prepare
 	egress "$$EGRESS_MODE"
 	desktop_start
-	if ! relay; then remove "$NAME"; remove "$PROXY"; remove "$VPN"; die "RDP relay startup failed"; fi
-	echo "Remmina RDP: $RDP_BIND_ADDRESS:$RDP_PORT, user dev"
+	if ! relay; then remove "$$NAME"; remove "$$PROXY"; remove "$$VPN"; die "RDP relay startup failed"; fi
+	echo "Remmina RDP: $$RDP_BIND_ADDRESS:$$RDP_PORT, user dev"
 
 down: ## Stop relay and remove runtime containers; keep all data
 	source "$(ROOT)/scripts/common.sh"
@@ -111,7 +111,7 @@ fingerprint: ## Print the RDP TLS certificate fingerprint
 check: ## Run live desktop and network smoke tests
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
-	bash tests/smoke.sh "$RDP_PORT" "$NETWORK" "$PROXY_IP" "${CHECK_MODE:-$EGRESS_MODE}" "$TRANSIT" "$UPLINK" "$RDP_BIND_ADDRESS" "${RDP_ALLOWED_CIDRS[@]}"
+	bash tests/smoke.sh "$$RDP_PORT" "$$NETWORK" "$$PROXY_IP" "$${CHECK_MODE:-$$EGRESS_MODE}" "$$TRANSIT" "$$UPLINK" "$$RDP_BIND_ADDRESS" "$${RDP_ALLOWED_CIDRS[@]}"
 
 check-vpn: ## Interrupt VPN and verify no fallback; restart adapter after test
 	source "$(ROOT)/scripts/common.sh"
