@@ -18,7 +18,7 @@ password() {
     [[ ${#first} -ge 12 && "$first" == "$second" ]] || die "Passwords differ or too short"
     hash=$(printf '%s\n' "$first" | openssl passwd -6 -stdin)
     unset first second
-    podman secret create --replace "$SECRET" - <<<"$hash" >/dev/null
+    create_secret "$SECRET" - <<<"$hash" >/dev/null
 }
 stop_relay() { systemctl --user stop "$RELAY" 2>/dev/null || true; }
 validate_rdp() {

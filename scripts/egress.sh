@@ -47,7 +47,7 @@ egress() (
                 ;;
             *) die "Unknown VPN_PROVIDER" ;;
         esac
-        podman secret create --replace "$VPN_SECRET" "$VPN_CONFIG" >/dev/null
+        create_secret "$VPN_SECRET" "$VPN_CONFIG" >/dev/null
         podman run -d --name "$VPN" --network "$TRANSIT:ip=$VPN_IP" --network "$UPLINK" \
             --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
             --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 \

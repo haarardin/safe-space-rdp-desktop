@@ -65,6 +65,17 @@ quiesce_remove() {
     fi
     return "$failed"
 }
+# Some Podman releases fail with --replace when the secret does not yet exist.
+# Only use --replace for an existing exact name; propagate listing errors.
+create_secret() {
+    local name=$1 source=$2 names
+    names=$(podman secret ls --format '{{.Name}}') || return 1
+    if grep -Fxq -- "$name" <<<"$names"; then
+        podman secret create --replace "$name" "$source"
+    else
+        podman secret create "$name" "$source"
+    fi
+}
 unlock_lifecycle() { flock -u 9; exec 9>&-; }
 lock_lifecycle() {
     # All checkouts use the same fixed container/network identities.

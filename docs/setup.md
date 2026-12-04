@@ -373,6 +373,8 @@ permission error inspect installed Podman/netavark/passt/AppArmor versions and
 kernel audit messages (see README troubleshooting). Do not reset Podman,
 disable AppArmor, or remove unrelated containers/networks.
 
+If secret creation fails, check podman version and the exact error. Some older Podman releases fail with secret create --replace for a nonexistent secret; the project now uses plain create for first-time secrets. Do not remove unrelated secrets.
+
 When finished, save work and run make down. It disconnects RDP and removes
 the project's runtime containers; local storage, networks and secrets remain.
 It reports failure if shutdown is incomplete. The desktop has no configured
