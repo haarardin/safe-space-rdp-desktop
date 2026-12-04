@@ -6,6 +6,9 @@ PROXY_IP=${3:-10.253.87.10}
 MODE=${4:?expected mode required}
 TRANSIT=${5:?transit network required}
 UPLINK=${6:?uplink network required}
+RDP_BIND_ADDRESS=${7:?RDP bind address required}
+shift 7
+[[ $# -gt 0 ]]
 [[ $MODE == direct || $MODE == vpn || $MODE == offline ]]
 NAME=safe-space-rdp-desktop
 PEER=safe-space-test-$$
@@ -17,32 +20,8 @@ podman inspect -f '{{json .NetworkSettings.Networks}}' "$NAME" | python3 -c 'imp
 v4=$(run ip -4 route show default)
 v6=$(run ip -6 route show default)
 [[ -z "$v4" && -z "$v6" ]]
-# Actual RDP negotiation, not merely the host TCP relay accepting connections.
-python3 - "$PORT" <<'PY'
-import socket,sys,time
-for i in range(30):
-    try:
-        with socket.create_connection(("127.0.0.1",int(sys.argv[1])),3) as s:
-            s.sendall(bytes.fromhex("030000130ee000000000000100080003000000"))
-            def receive(n):
-                b=b""
-                while len(b)<n:
-                    chunk=s.recv(n-len(b))
-                    if not chunk: raise OSError("unexpected EOF")
-                    b+=chunk
-                return b
-            hdr=receive(4)
-            assert hdr[:2]==b"\x03\x00",hdr
-            size=int.from_bytes(hdr[2:],"big")
-            assert 19<=size<=1024,size
-            reply=receive(size-4)
-            # X.224 Connection Confirm + RDP Negotiation Response selecting TLS.
-            assert reply[1]==0xd0 and reply[7]==2 and int.from_bytes(reply[11:15],"little")==1,reply
-        break
-    except (OSError,AssertionError):
-        if i==29:raise
-        time.sleep(1)
-PY
+# Test the configured host listener and source policy.
+python3 tests/rdp-handshake.py "$RDP_BIND_ADDRESS" "$PORT" "$@"
 # Exit 0 from curl can mean an HTTP error, not network denial.
 direct_fail(){
     if run curl --noproxy '*' -ksS --connect-timeout 3 --max-time 5 "$1" -o /dev/null 2>/dev/null; then
@@ -114,4 +93,4 @@ run curl --noproxy '*' -fsS --max-time 5 "http://$PEER:18080/" >/dev/null
 peer_target=$(podman inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" "$NAME")
 podman exec "$PEER" python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(3); rc=s.connect_ex((sys.argv[1],3389)); s.close(); assert rc != 0, "RDP exposed to peer"' "$peer_target"
 python3 tests/lan-canary.py "$MODE" "$proxy"
-echo "PASS: RDP negotiation, direct egress denial, proxy mode, Go/GStreamer and internal peers"
+echo "PASS: configured RDP listener check, direct egress denial, proxy mode, Go/GStreamer and internal peers"

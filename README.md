@@ -6,7 +6,7 @@ Rootless Podman workstation: Debian 13 + XFCE + XRDP, Remmina audio input/output
 
 ```bash
 sudo apt update
-sudo apt install make util-linux podman netavark aardvark-dns uidmap slirp4netns passt iproute2 python3 openssl curl socat remmina remmina-plugin-rdp
+sudo apt install make util-linux podman netavark aardvark-dns uidmap slirp4netns passt iproute2 python3 openssl curl remmina remmina-plugin-rdp
 git clone https://github.com/haarardin/safe-space-rdp-desktop.git
 cd safe-space-rdp-desktop
 cp config.example.sh config.sh
@@ -20,13 +20,37 @@ Run as your regular user. Run `make help` to list targets. The Makefile declares
 
 Remmina: RDP, 127.0.0.1:3389, user dev, Xorg, dynamic resolution; Advanced sound local, microphone sys:pulse. Verify the TLS fingerprint before accepting the certificate; it changes on each container start. For remote use, SSH tunnel to host loopback. Drive redirection is disabled; clipboard is enabled.
 
-RDP listens only on container loopback and is **not published from the internal network**. A host user systemd service runs socat on 127.0.0.1 and uses an unprivileged podman exec + nc to connect to the XRDP service at container localhost:3389. It exposes no host socket to the desktop and requires no additional network attachment. Stop it with the launcher. Requires actual RDP handshake testing on Debian.
+RDP listens only on container loopback and is **not published from the internal network**. A host user systemd service runs a small IPv4 TCP relay that checks the client's source address against every configured CIDR before starting an unprivileged podman exec + nc to container localhost:3389. It exposes no host socket to the desktop and requires no additional network attachment. The default is host loopback only. TLS and RDP authentication still apply.
+
+### LAN access (multiple source networks)
+
+Set in config.sh, for example:
+
+```bash
+RDP_BIND_ADDRESS=192.168.88.240
+RDP_PORT=3389
+RDP_ALLOWED_CIDRS=(
+    "192.168.88.0/24"
+    "192.168.89.0/24"
+    "10.10.0.50/32"
+)
+```
+
+The bind address must exist on the server. Use 0.0.0.0 explicitly to listen on every IPv4 interface. CIDRs are combined with OR semantics; an empty list, invalid CIDR, IPv6 or 0.0.0.0/0 is rejected. Localhost is not implicitly allowed: include 127.0.0.1/32 if needed. The relay checks the actual TCP peer IP, not a header or forwarded address. Routed client subnets must be reachable and any existing host firewall must allow the port. NAT may change the observed source IP. Do not expose RDP to the public internet.
+
+Apply changes without rebuilding or recreating the desktop:
+
+```bash
+make rdp-restart
+```
+
+This disconnects current RDP clients. Connect Remmina to 192.168.88.240:3389 and verify the TLS fingerprint. Alternatively, keep the default loopback binding and use SSH tunneling. The allowlist affects ingress only; the desktop cannot acquire a LAN route from this setting. A TCP handshake to the host listener may succeed before the userspace relay closes a denied connection; no RDP bytes are forwarded to XRDP for denied sources.
 
 ## Network modes
 
 ```text
 direct:
-  Remmina -> localhost socat -> podman exec -> XRDP
+  Remmina -> host allowlisted TCP relay -> podman exec -> XRDP
   desktop/peers [internal only] -> filtered HTTP CONNECT proxy -> uplink -> internet
 
 vpn:
@@ -113,7 +137,7 @@ make logs SERVICE=safe-space-egress
 make logs SERVICE=safe-space-vpn
 ```
 
-Check expects the configured EGRESS_MODE, or explicitly pass CHECK_MODE=direct, CHECK_MODE=vpn or CHECK_MODE=offline after switching. A missing/crashed proxy is a failure in online modes, not an offline success. It checks RDP/TLS negotiation, direct egress, external DNS denial, proxy HTTP/CONNECT denial, peer DNS/HTTP, RDP peer isolation and an actual listening host HTTP service. The host canary binds a temporary listener to the host IPv4 selected for internet routing and closes it after testing. No user data is served. If a valid non-loopback host address cannot be determined, the check fails rather than claiming isolation. Test offline as well. For VPN, compare exit IP before/after, then run make check-vpn to interrupt the VPN and verify both DNS-name and literal-IP egress fail. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
+Check expects the configured EGRESS_MODE, or explicitly pass CHECK_MODE=direct, CHECK_MODE=vpn or CHECK_MODE=offline after switching. A missing/crashed proxy is a failure in online modes, not an offline success. It checks the configured RDP listener (TLS negotiation from an allowed local source, or explicit local rejection when only remote sources are allowed), direct egress, external DNS denial, proxy HTTP/CONNECT denial, peer DNS/HTTP, RDP peer isolation and an actual listening host HTTP service. The host canary binds a temporary listener to the host IPv4 selected for internet routing and closes it after testing. No user data is served. If a valid non-loopback host address cannot be determined, the check fails rather than claiming isolation. Test offline as well. For VPN, compare exit IP before/after, then run make check-vpn to interrupt the VPN and verify both DNS-name and literal-IP egress fail. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
 
 From RDP terminal:
 ```bash

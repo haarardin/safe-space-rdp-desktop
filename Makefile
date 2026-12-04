@@ -11,7 +11,7 @@ CHECK_MODE ?=
 export SERVICE CHECK_MODE
 
 .PHONY: help build build-desktop build-egress vpn-build password network-ensure \
-        up down egress egress-direct egress-vpn egress-offline \
+        up down rdp-restart egress egress-direct egress-vpn egress-offline \
         shell logs status fingerprint check check-vpn test
 
 help: ## Show available targets
@@ -57,7 +57,7 @@ up: ## Recreate desktop, configured egress and local RDP relay
 	egress "$$EGRESS_MODE"
 	desktop_start
 	if ! relay; then remove "$NAME"; remove "$PROXY"; remove "$VPN"; die "RDP relay startup failed"; fi
-	echo "Remmina RDP: 127.0.0.1:$$RDP_PORT, user dev"
+	echo "Remmina RDP: $RDP_BIND_ADDRESS:$RDP_PORT, user dev"
 
 down: ## Stop relay and remove runtime containers; keep all data
 	source "$(ROOT)/scripts/common.sh"
@@ -67,6 +67,13 @@ down: ## Stop relay and remove runtime containers; keep all data
 	remove "$$NAME"
 	remove "$$PROXY"
 	remove "$$VPN"
+
+rdp-restart: ## Reload RDP bind address and CIDR list (disconnects active RDP)
+	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
+	source scripts/desktop.sh
+	running "$NAME" || die "Run make up first"
+	relay
 
 egress: ## Apply EGRESS_MODE from config.sh without restarting desktop
 	source "$(ROOT)/scripts/common.sh"
@@ -104,7 +111,7 @@ fingerprint: ## Print the RDP TLS certificate fingerprint
 check: ## Run live desktop and network smoke tests
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
-	bash tests/smoke.sh "$RDP_PORT" "$NETWORK" "$PROXY_IP" "${CHECK_MODE:-$EGRESS_MODE}" "$TRANSIT" "$UPLINK"
+	bash tests/smoke.sh "$RDP_PORT" "$NETWORK" "$PROXY_IP" "${CHECK_MODE:-$EGRESS_MODE}" "$TRANSIT" "$UPLINK" "$RDP_BIND_ADDRESS" "${RDP_ALLOWED_CIDRS[@]}"
 
 check-vpn: ## Interrupt VPN and verify no fallback; restart adapter after test
 	source "$(ROOT)/scripts/common.sh"

@@ -9,7 +9,7 @@ jobs:
       - name: Install runtime dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y podman netavark aardvark-dns uidmap slirp4netns passt socat openssl iproute2
+          sudo apt-get install -y podman netavark aardvark-dns uidmap slirp4netns passt openssl iproute2
           sudo loginctl enable-linger "$USER"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
@@ -21,6 +21,12 @@ jobs:
           make up
           make check CHECK_MODE=direct
           podman exec --user dev safe-space-rdp-desktop touch /home/dev/ci-persistence /workspace/ci-persistence
+      - name: Test RDP relay reload with multiple CIDRs
+        run: |
+          cp config.example.sh config.sh
+          printf '\nRDP_ALLOWED_CIDRS=("127.0.0.1/32" "192.168.88.0/24")\n' >> config.sh
+          make rdp-restart
+          make check CHECK_MODE=direct
       - name: Test offline mode and recreation
         run: |
           make egress-offline

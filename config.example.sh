@@ -1,5 +1,15 @@
 # Trusted local shell configuration.
+RDP_BIND_ADDRESS=127.0.0.1
 RDP_PORT=3389
+# IPv4 source CIDRs (OR semantics); no implicit localhost exception.
+RDP_ALLOWED_CIDRS=(
+    "127.0.0.1/32"
+    # "192.168.88.0/24"
+    # "192.168.89.0/24"
+    # "10.10.0.50/32"
+)
+# For LAN access set RDP_BIND_ADDRESS to the host's LAN IP and add the
+# corresponding client CIDRs. Use 0.0.0.0 only to listen on all IPv4 interfaces.
 CPUS=6
 MEMORY=8g
 SHM_SIZE=2g

@@ -21,12 +21,20 @@ password() {
     podman secret create --replace "$SECRET" - <<<"$hash" >/dev/null
 }
 stop_relay() { systemctl --user stop "$RELAY" 2>/dev/null || true; }
+validate_rdp() {
+    python3 scripts/rdp-relay.py --bind "$RDP_BIND_ADDRESS" --port "$RDP_PORT" \
+        --allow "${RDP_ALLOWED_CIDRS[@]}" --validate
+}
 relay() {
+    validate_rdp || return 1
     stop_relay
-    systemd-run --user --unit="$RELAY" --collect --property=Restart=on-failure --property=Type=exec \
-        "$(command -v socat)" "TCP4-LISTEN:$RDP_PORT,bind=127.0.0.1,reuseaddr,fork" \
-        "EXEC:$(type -P podman) --remote=false exec -i --user dev $NAME nc 127.0.0.1 3389,nofork" 9>&- || return 1
-    if ! systemctl --user is-active --quiet "$RELAY"; then die "RDP relay failed"; fi
+    systemd-run --user --unit="$RELAY" --collect \
+        --property=Restart=on-failure --property=Type=notify \
+        --property=NotifyAccess=main --property=TimeoutStartSec=10s \
+        "$(command -v python3)" "$PWD/scripts/rdp-relay.py" \
+        --bind "$RDP_BIND_ADDRESS" --port "$RDP_PORT" \
+        --podman "$(type -P podman)" --allow "${RDP_ALLOWED_CIDRS[@]}" 9>&- || return 1
+    systemctl --user is-active --quiet "$RELAY"
 }
 desktop_prepare() {
     network
@@ -43,6 +51,7 @@ desktop_prepare() {
         mounts+=(-v "$src:$dst:$mode")
     done
     validate_mode "$EGRESS_MODE"
+    validate_rdp
     stop_relay
     remove "$NAME"
 }

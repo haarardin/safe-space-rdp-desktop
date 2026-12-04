@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
 [[ $EUID != 0 ]] || { echo "Run as your regular user (rootless Podman)." >&2; exit 1; }
+RDP_BIND_ADDRESS=127.0.0.1
+RDP_ALLOWED_CIDRS=("127.0.0.1/32")
 RDP_PORT=3389 CPUS=6 MEMORY=8g SHM_SIZE=2g DATA_DIR=./data
 INTERNAL_SUBNET=10.253.87.0/24 TRANSIT_SUBNET=10.253.88.0/24 UPLINK_SUBNET=10.253.89.0/24
 EGRESS_MODE=direct DNS_IP=1.1.1.1 VPN_PROVIDER=amnezia VPN_CONFIG=./vpn.conf

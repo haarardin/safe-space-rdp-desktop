@@ -10,4 +10,4 @@ jobs:
           go-version: '1.25.x'
           cache: false
       - run: make test
-      - run: make help && make -n up egress-direct egress-vpn egress-offline down check check-vpn
+      - run: make help && make -n up rdp-restart egress-direct egress-vpn egress-offline down check check-vpn
