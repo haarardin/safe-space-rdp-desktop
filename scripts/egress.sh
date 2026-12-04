@@ -32,7 +32,7 @@ egress() (
     local opts=(--network "$NETWORK:ip=$PROXY_IP")
     local vars=(-e "MODE=$mode" -e "LISTEN=$PROXY_IP:3128" -e "CLIENT_SUBNET=$INTERNAL_SUBNET"
                 -e "BLOCK_CIDRS=$blocked" -e "DNS_IP=$DNS_IP")
-    if [[ $mode == vpn ]]; then
+    if [[ $mode == vpn || $mode == split ]]; then
         python3 scripts/networks.py ensure "$TRANSIT" "$TRANSIT_SUBNET" internal
         [[ -s "$VPN_CONFIG" ]] || die "Missing VPN_CONFIG"
         podman image exists "$VPN_IMAGE" || die "Build provider: make vpn-build"
@@ -59,6 +59,10 @@ egress() (
         fi
         opts+=(--network "$TRANSIT")
         vars+=(-e "SOCKS_UPSTREAM=$VPN_IP:1080" -e "TRANSIT_SUBNET=$TRANSIT_SUBNET")
+        if [[ $mode == split ]]; then
+            opts+=(--network "$UPLINK")
+            vars+=(-e "VPN_SPLIT_CIDRS=${VPN_SPLIT_CIDRS[*]}" -e "VPN_SPLIT_PROBE=$VPN_SPLIT_PROBE" -e "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE")
+        fi
     else
         opts+=(--network "$UPLINK")
     fi
@@ -70,6 +74,8 @@ egress() (
     fi
     if [[ $mode == vpn ]]; then
         if ! validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || ! no_default "$PROXY"; then die "Bad VPN proxy topology"; fi
+    elif [[ $mode == split ]]; then
+        validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
     else
         if ! validate_attachment "$PROXY" "$NETWORK" "$UPLINK"; then die "Bad direct proxy topology"; fi
     fi
@@ -106,16 +112,36 @@ vpn_probe() {
     running "$VPN" || die "VPN adapter is not running"
     validate_attachment "$NAME" "$NETWORK" || die "Unsafe desktop topology"
     no_default "$NAME" || die "Unexpected desktop default route"
+    actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY")
+    if grep -Fxq 'MODE=split' <<<"$actual"; then
+        validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
+        validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || die "Unexpected VPN topology"
+        local protected direct
+        protected=$(sed -n 's/^VPN_SPLIT_PROBE=//p' <<<"$actual")
+        direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
+        for ((i=0;i<4;i++)); do
+            after=$(vpn_generation) || die "VPN stopped during probe"
+            [[ "$before" == "$after" ]] || die "VPN changed during probe"
+            if python3 scripts/connect-probe.py "$PROXY_IP" "$protected" 200 &&
+                python3 scripts/connect-probe.py "$PROXY_IP" "$direct" 200; then
+                after=$(vpn_generation) || die "VPN stopped during probe"
+                [[ "$before" == "$after" ]] || die "VPN changed during probe"
+                echo "Split VPN and direct TCP probes passed (verify exit routes separately)"
+                return 0
+            fi
+            sleep 2
+        done
+        die "Split connectivity probe failed; VPN-listed destinations never fall back to direct"
+    fi
+    grep -Fxq 'MODE=vpn' <<<"$actual" || die "Proxy not in VPN mode"
     validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || die "Proxy is not VPN-only"
     no_default "$PROXY" || die "Unexpected proxy default route"
     validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || die "Unexpected VPN topology"
-    actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY")
-    grep -Fxq 'MODE=vpn' <<<"$actual" || die "Proxy not in VPN mode"
     for ((i=0;i<4;i++)); do
         after=$(vpn_generation) || die "VPN stopped or replaced during probe"
         [[ "$before" == "$after" ]] || die "VPN changed during probe"
         if podman exec --user dev "$NAME" curl --noproxy '' \
-            -x "http://$PROXY_IP:3128" -fsS --connect-timeout 10 --max-time 35 \
+            -x "http://$PROXY_IP:3128" -fsS --connect-timeout 30 --max-time 35 \
             https://example.com/ -o /dev/null; then
             after=$(vpn_generation) || die "VPN stopped during probe"
             [[ "$before" == "$after" ]] || die "VPN changed during probe"

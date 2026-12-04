@@ -11,7 +11,7 @@ CHECK_MODE ?=
 export SERVICE CHECK_MODE
 
 .PHONY: help build build-desktop build-egress vpn-build password network-ensure \
-        up down rdp-restart egress egress-direct egress-vpn egress-offline \
+        up down rdp-restart egress egress-direct egress-vpn egress-split egress-offline \
         vpn-on vpn-off vpn-status shell logs status fingerprint check check-vpn test
 
 help: ## Show available targets
@@ -63,7 +63,7 @@ up: ## Recreate desktop, configured egress and local RDP relay
 	trap - EXIT INT TERM
 	echo "Remmina RDP: $$RDP_BIND_ADDRESS:$$RDP_PORT, user dev"
 	unlock_lifecycle
-	if [[ "$$EGRESS_MODE" == vpn ]]; then vpn_probe; fi
+	if [[ "$$EGRESS_MODE" == vpn || "$$EGRESS_MODE" == split ]]; then vpn_probe; fi
 
 down: ## Stop relay and remove runtime containers; keep all data
 	source "$(ROOT)/scripts/common.sh"
@@ -91,20 +91,22 @@ egress: ## Apply EGRESS_MODE from config.sh without restarting desktop
 
 egress-direct: ## Switch to filtered direct internet
 egress-vpn: ## Switch to VPN-only egress
+egress-split: ## Route configured CIDRs through VPN and other public IPv4 through direct proxy
 egress-offline: ## Disable external egress
 
-egress-direct egress-vpn egress-offline:
+egress-direct egress-vpn egress-split egress-offline:
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
 	source scripts/egress.sh
 	egress "$(patsubst egress-%,%,$@)"
+	if [[ "$(patsubst egress-%,%,$@)" == split ]]; then unlock_lifecycle; vpn_probe; fi
 
-vpn-on: ## Enable VPN-only internet from the host; keep desktop/RDP running
+vpn-on: ## Enable configured split VPN or full VPN from host; keep desktop/RDP running
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
 	source scripts/egress.sh
-	running "$$NAME" || die "Run make up first (EGRESS_MODE=vpn or offline)"
-	egress vpn
+	running "$$NAME" || die "Run make up first"
+	if [[ "$$EGRESS_MODE" == split ]]; then egress split; else egress vpn; fi
 	unlock_lifecycle
 	vpn_probe
 
@@ -144,7 +146,7 @@ check: ## Run live desktop and network smoke tests
 check-vpn: ## Interrupt VPN and verify no fallback; restart adapter after test
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
-	bash tests/vpn-failure.sh "$$PROXY_IP" "$$NETWORK" "$$TRANSIT"
+	bash tests/vpn-failure.sh "$$PROXY_IP" "$$NETWORK" "$$TRANSIT" "$$UPLINK"
 
 test: ## Run static tests without Podman, VPN or RDP
 	cd "$(ROOT)"

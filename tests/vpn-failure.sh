@@ -5,6 +5,32 @@ proxy="http://$1:3128"
 network=$2 transit=$3
 name=safe-space-rdp-desktop
 vpn=safe-space-vpn
+uplink=${4:?uplink network required}
+actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' safe-space-egress)
+if grep -Fxq 'MODE=split' <<<"$actual"; then
+    podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-egress | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$network" "$transit" "$uplink"
+    protected=$(sed -n 's/^VPN_SPLIT_PROBE=//p' <<<"$actual")
+    direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
+    probe(){ python3 scripts/connect-probe.py "$1" "$2" "$3"; }
+    probe "$1" "$protected" 200
+    probe "$1" "$direct" 200
+    podman stop "$vpn" >/dev/null
+    trap 'podman start "$vpn" >/dev/null' EXIT
+    probe "$1" "$protected" 502
+    probe "$1" "$direct" 200
+    podman start "$vpn" >/dev/null
+    trap - EXIT
+    for ((i=0;i<6;i++)); do
+        if probe "$1" "$protected" 200 && probe "$1" "$direct" 200; then
+            echo "PASS: split VPN interruption and recovery; direct route remained available"
+            exit 0
+        fi
+        sleep 2
+    done
+    echo "FAIL: split VPN did not recover" >&2
+    exit 1
+fi
+grep -Fxq 'MODE=vpn' <<<"$actual" || { echo "Expected vpn or split mode" >&2; exit 1; }
 podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-egress | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$network" "$transit"
 v4=$(podman exec safe-space-egress ip -4 route show default)
 v6=$(podman exec safe-space-egress ip -6 route show default)

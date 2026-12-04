@@ -8,7 +8,8 @@ RDP_PORT=3389 CPUS=6 MEMORY=8g SHM_SIZE=2g DATA_DIR=./data
 INTERNAL_SUBNET=10.253.87.0/24 TRANSIT_SUBNET=10.253.88.0/24 UPLINK_SUBNET=10.253.89.0/24
 EGRESS_MODE=offline DNS_IP=1.1.1.1 VPN_PROVIDER=amnezia VPN_CONFIG=./vpn.conf
 VPN_IMAGE=localhost/safe-space-amnezia:local
-MOUNTS=() EXTRA_BLOCK_CIDRS=() VPN_ARGS=()
+MOUNTS=() EXTRA_BLOCK_CIDRS=() VPN_ARGS=() VPN_SPLIT_CIDRS=()
+VPN_SPLIT_PROBE= DIRECT_SPLIT_PROBE=
 [[ ! -f config.sh ]] || source config.sh
 DATA_DIR=$(realpath -m -- "$DATA_DIR")
 # Keep lifecycle lock FD out of long-lived container monitor processes.
@@ -85,7 +86,7 @@ lock_lifecycle() {
     flock -n 9 || die "Another Safe Space lifecycle operation is running"
 }
 validate_mode() {
-    [[ "$1" == direct || "$1" == vpn || "$1" == offline ]] || die "Use direct, vpn or offline"
+    [[ "$1" == direct || "$1" == vpn || "$1" == split || "$1" == offline ]] || die "Use direct, vpn, split or offline"
 }
 wait_tcp() {
     local name=$1 port=$2

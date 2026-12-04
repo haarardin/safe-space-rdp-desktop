@@ -9,7 +9,7 @@ UPLINK=${6:?uplink network required}
 RDP_BIND_ADDRESS=${7:?RDP bind address required}
 shift 7
 [[ $# -gt 0 ]]
-[[ $MODE == direct || $MODE == vpn || $MODE == offline ]]
+[[ $MODE == direct || $MODE == vpn || $MODE == split || $MODE == offline ]]
 NAME=safe-space-rdp-desktop
 PEER=safe-space-test-$$
 cleanup(){ podman rm -f "$PEER" >/dev/null 2>&1 || true; }
@@ -55,16 +55,22 @@ proxy="http://$PROXY_IP:3128"
 if [[ $MODE != offline ]]; then
     [[ $(podman inspect -f '{{.State.Running}}' safe-space-egress) == true ]]
     [[ $(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' safe-space-egress | grep -Fx "MODE=$MODE") == "MODE=$MODE" ]]
-    other=$UPLINK
-    if [[ $MODE == vpn ]]; then
-        other=$TRANSIT
+    others=("$UPLINK")
+    if [[ $MODE == vpn || $MODE == split ]]; then
+        others=("$TRANSIT")
+        if [[ $MODE == split ]]; then others+=("$UPLINK"); fi
         [[ $(podman inspect -f '{{.State.Running}}' safe-space-vpn) == true ]]
         podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-vpn | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$TRANSIT" "$UPLINK"
         proxy_v4=$(podman exec safe-space-egress ip -4 route show default)
         proxy_v6=$(podman exec safe-space-egress ip -6 route show default)
-        [[ -z "$proxy_v4" && -z "$proxy_v6" ]]
+        if [[ $MODE == vpn ]]; then [[ -z "$proxy_v4" && -z "$proxy_v6" ]]; fi
     fi
-    podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-egress | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$NETWORK" "$other"
+    podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-egress | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$NETWORK" "${others[@]}"
+    if [[ $MODE == split ]]; then
+        actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' safe-space-egress)
+        python3 scripts/connect-probe.py "$PROXY_IP" "$(sed -n 's/^VPN_SPLIT_PROBE=//p' <<<"$actual")" 200
+        python3 scripts/connect-probe.py "$PROXY_IP" "$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")" 200
+    fi
     run curl --noproxy '' -x "$proxy" -fsS --max-time 30 https://example.com/ -o /dev/null
     for ip in 127.0.0.1 192.168.1.1 169.254.169.254 100.64.0.1; do
         [[ $(run curl --noproxy '' -x "$proxy" -sS -o /dev/null -w '%{http_code}' --max-time 10 "http://$ip/") == 403 ]]

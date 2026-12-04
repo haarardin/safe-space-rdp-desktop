@@ -18,11 +18,19 @@ DATA_DIR=./data
 INTERNAL_SUBNET=10.253.87.0/24
 TRANSIT_SUBNET=10.253.88.0/24
 UPLINK_SUBNET=10.253.89.0/24
-# direct | vpn | offline; for VPN-only startup set vpn (or offline).
+# direct | vpn | split | offline; for VPN-only startup set vpn (or offline).
 # Host controls: make vpn-on, make vpn-off, make vpn-status.
 EGRESS_MODE=offline
 DNS_IP=1.1.1.1
 EXTRA_BLOCK_CIDRS=()
+# Used only in split mode. Canonical public IPv4 CIDRs; /32 for single IP.
+VPN_SPLIT_CIDRS=(
+    # "8.8.8.8/32"
+    # "8.8.4.0/24"
+)
+# Required in split mode: reachable numeric IP:port inside/outside the list.
+VPN_SPLIT_PROBE=""
+DIRECT_SPLIT_PROBE=""
 # amnezia (experimental bundled adapter) or custom
 VPN_PROVIDER=amnezia
 VPN_CONFIG=./vpn.conf

@@ -236,3 +236,69 @@ podman ps -a --filter name=safe-space
 Do not disable AppArmor or reset Podman. Check installed security updates and the actual denial first. A cleanup error remains an error; the project attempts both egress components but cannot guarantee shutdown when the runtime itself refuses operations.
 
 Runtime CI also uses a **reject-only SOCKS test fixture** to verify that unavailable VPN upstream traffic returns 502, VPN status fails, and host-side VPN-off preserves the desktop container. This is not a real VPN tunnel test and cannot demonstrate AmneziaWG compatibility or the expected exit IP.
+
+## Split tunneling by destination IPv4 CIDR
+
+Split mode is explicitly opt-in. The desktop still has only the internal
+network, and cannot dial external hosts directly. The trusted filtering
+proxy joins internal, transit and uplink; the VPN adapter joins transit
+and uplink. This is a different trust boundary from full VPN mode, where
+the proxy has no uplink/default route.
+
+In config.sh (example test ranges, replace with your actual destinations):
+
+```bash
+EGRESS_MODE=split
+VPN_SPLIT_CIDRS=(
+    "8.8.8.8/32"
+    "8.8.4.0/24"
+)
+VPN_SPLIT_PROBE="8.8.8.8:443"
+DIRECT_SPLIT_PROBE="1.1.1.1:443"
+DNS_IP=1.1.1.1
+```
+
+Specify canonical IPv4 CIDRs, using /32 for a single address. Empty lists,
+IPv6, malformed CIDRs and /0 are rejected (use vpn for full tunnel).
+Both probe endpoints must be permitted public numeric IP:port values,
+reachable inside and outside the VPN list respectively. LAN/host/reserved
+destination blocks always take precedence. No changes to the VPN profile
+are required; keep the AmneziaWG peer profile full tunnel.
+
+The proxy resolves names using TCP DNS and validates all A answers before
+selecting a numeric destination. Mixed public/private answers are denied.
+If any vetted A record matches a VPN CIDR, prefer a matching address; no
+retry through direct internet if the VPN path fails. Other public IPv4
+destinations use the direct host uplink (which may itself be subject to a
+host VPN). DNS traffic follows the CIDR policy for DNS_IP: by default the
+example resolver is direct, and DNS queries including VPN-site names can
+be visible to it. Include the resolver's /32 in the VPN list to send DNS
+through the VPN; in that case VPN failure can also prevent new hostname
+resolution for direct sites. CIDRs are IP rules, not domain rules:
+CDN addresses change and aliases may have different IPs. No UDP/IPv6 support.
+
+```bash
+make build-egress
+make egress-split
+make vpn-status
+make check CHECK_MODE=split
+make check-vpn
+```
+
+The first command rebuilds only the proxy image. Applying split mode
+recreates egress containers, not the desktop or RDP relay. In split
+mode the kill-switch test requires a 502 for the selected numeric endpoint
+while a nonselected numeric endpoint must keep returning CONNECT 200,
+then checks recovery. The numeric TCP probes establish reachability, not
+an exit-IP attestation. Verify actual route externally with controlled
+public endpoints or VPN server-side observations; a single IP-check
+website only demonstrates the route chosen for that site's IP.
+
+make vpn-on respects EGRESS_MODE=split, otherwise enables full VPN.
+make vpn-off still disables ALL external internet (offline), not just
+the VPN; make egress-direct explicitly routes all allowed destinations
+direct. make egress-vpn explicitly selects full VPN mode. Runtime switches
+do not modify config.sh. If the adapter fails, selected IPs return 502
+rather than falling back; unrelated numeric direct destinations remain
+available once split mode is running. An initialization error rolls back
+egress rather than starting an incomplete configuration.

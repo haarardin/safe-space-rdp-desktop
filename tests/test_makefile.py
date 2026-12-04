@@ -37,3 +37,11 @@ class TestMakeRecipes(unittest.TestCase):
             self.assertNotIn("desktop_start", recipe)
             self.assertNotIn("desktop_prepare", recipe)
         self.assertIn("vpn_status", self.dry_run("vpn-status"))
+
+    def test_split_controls(self):
+        on = self.dry_run("vpn-on")
+        self.assertIn('if [[ "$EGRESS_MODE" == split ]]; then egress split; else egress vpn; fi', on)
+        split = self.dry_run("egress-split")
+        self.assertIn('egress "split"', split)
+        self.assertIn("vpn_probe", split)
+        self.assertNotIn("desktop_start", split)

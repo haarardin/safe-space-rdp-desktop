@@ -22,6 +22,7 @@ type policy struct {
  blocked []netip.Prefix
  resolve func(context.Context, string, string) ([]netip.Addr,error)
  dial dialFunc
+ vpnPrefixes []netip.Prefix
 }
 func (p *policy) allowed(ip netip.Addr) bool {
  if !ip.Is4() || !ip.IsGlobalUnicast() { return false }
@@ -42,6 +43,11 @@ func (p *policy) target(ctx context.Context, address string) (string,error) {
  if len(ips)==0 { return "", denied }
  // Reject mixed public/private answers. Dial only the vetted IP, never the hostname.
  for _, ip := range ips { if !p.allowed(ip) { return "", denied } }
+ // In split mode prefer a VPN-matched answer if any vetted A record matches.
+ // Do not retry a nonmatching IP after a VPN failure.
+ for _, ip := range ips {
+  if matchesPrefix(p.vpnPrefixes,ip) { return net.JoinHostPort(ip.String(),strconv.Itoa(n)),nil }
+ }
  return net.JoinHostPort(ips[0].String(),strconv.Itoa(n)),nil
 }
 func (p *policy) connect(ctx context.Context, _ string, address string) (net.Conn,error) {
@@ -126,11 +132,19 @@ func main(){
  for _,s:=range strings.Fields(reserved+" "+os.Getenv("BLOCK_CIDRS")){n,e:=netip.ParsePrefix(s);if e!=nil||!n.Addr().Is4(){log.Fatal("invalid blocked CIDR: ",s)};p.blocked=append(p.blocked,n)}
  switch os.Getenv("MODE"){
  case "direct":d:=&net.Dialer{Timeout:10*time.Second};p.dial=d.DialContext
- case "vpn":
+ case "vpn", "split":
   upstream:=os.Getenv("SOCKS_UPSTREAM");h,port,e:=net.SplitHostPort(upstream);ip,e2:=netip.ParseAddr(h)
   transit,e3:=netip.ParsePrefix(os.Getenv("TRANSIT_SUBNET"))
   if e!=nil||e2!=nil||e3!=nil||!transit.Contains(ip)||port!="1080"{log.Fatal("invalid VPN upstream")}
   p.dial=socksDial(upstream)
+  if os.Getenv("MODE") == "split" {
+   p.vpnPrefixes,e = parseVPNPrefixes(os.Getenv("VPN_SPLIT_CIDRS"))
+   if e!=nil {log.Fatal(e)}
+   d:=&net.Dialer{Timeout:10*time.Second}
+   p.dial=splitDial(p.vpnPrefixes,d.DialContext,p.dial)
+   if e=validateSplitProbe(p,os.Getenv("VPN_SPLIT_PROBE"),true);e!=nil{log.Fatal("VPN_SPLIT_PROBE: ",e)}
+   if e=validateSplitProbe(p,os.Getenv("DIRECT_SPLIT_PROBE"),false);e!=nil{log.Fatal("DIRECT_SPLIT_PROBE: ",e)}
+  }
  default:log.Fatal("invalid MODE")
  }
  dns,e:=netip.ParseAddr(os.Getenv("DNS_IP"));if e!=nil||!p.allowed(dns){log.Fatal("DNS_IP must be a permitted public IPv4")}

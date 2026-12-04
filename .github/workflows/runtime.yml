@@ -80,6 +80,25 @@ jobs:
           make check CHECK_MODE=offline
           after=$(podman inspect -f '{{.Id}} {{.State.StartedAt}}' safe-space-rdp-desktop)
           test "$before" = "$after"
+      - name: Split mode keeps direct path available when selected VPN path fails
+        run: |
+          before=$(podman inspect -f '{{.Id}} {{.State.StartedAt}}' safe-space-rdp-desktop)
+          fixture=$(mktemp)
+          trap 'rm -f "$fixture"' EXIT
+          printf 'test fixture; no real VPN credentials\n' > "$fixture"
+          printf '\nEGRESS_MODE=split\nVPN_CONFIG=%q\nVPN_SPLIT_CIDRS=("8.8.8.8/32")\nVPN_SPLIT_PROBE="8.8.8.8:443"\nDIRECT_SPLIT_PROBE="1.1.1.1:443"\n' "$fixture" >> config.sh
+          if make egress-split; then echo "Unexpected VPN connectivity"; exit 1; fi
+          podman inspect -f '{{.State.Running}}' safe-space-egress | grep -Fx true
+          podman inspect -f '{{.State.Running}}' safe-space-vpn | grep -Fx true
+          python3 scripts/connect-probe.py 10.253.87.10 8.8.8.8:443 502
+          python3 scripts/connect-probe.py 10.253.87.10 1.1.1.1:443 200
+          podman stop safe-space-vpn
+          python3 scripts/connect-probe.py 10.253.87.10 8.8.8.8:443 502
+          python3 scripts/connect-probe.py 10.253.87.10 1.1.1.1:443 200
+          make vpn-off
+          make check CHECK_MODE=offline
+          after=$(podman inspect -f '{{.Id}} {{.State.StartedAt}}' safe-space-rdp-desktop)
+          test "$before" = "$after"
       - name: Diagnostics
         if: failure()
         run: |
