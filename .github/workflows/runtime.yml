@@ -2,7 +2,8 @@ name: Rootless runtime checks
 on: [push, pull_request]
 jobs:
   runtime:
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04 runner AppArmor/pasta cleanup issue: actions/runner-images#15182.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -10,6 +11,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y podman netavark aardvark-dns uidmap slirp4netns passt openssl iproute2
+          podman version
+          apt-cache policy podman netavark aardvark-dns passt apparmor
           sudo loginctl enable-linger "$USER"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
@@ -37,12 +40,39 @@ jobs:
           podman exec --user dev safe-space-rdp-desktop test -f /home/dev/ci-persistence
           podman exec --user dev safe-space-rdp-desktop test -f /workspace/ci-persistence
           make check CHECK_MODE=direct
+      - name: Verify VPN-only failure and external off control (synthetic SOCKS fixture)
+        run: |
+          before=$(podman inspect -f '{{.Id}} {{.State.StartedAt}}' safe-space-rdp-desktop)
+          podman build --pull=never -t localhost/safe-space-test-reject:local tests/fixtures/reject-socks
+          fixture=$(mktemp)
+          trap 'rm -f "$fixture"' EXIT
+          printf 'test fixture; no real VPN credentials\n' > "$fixture"
+          printf '\nVPN_PROVIDER=custom\nVPN_IMAGE=localhost/safe-space-test-reject:local\nVPN_CONFIG=%q\nVPN_ARGS=("@TRANSIT_IP@")\n' "$fixture" >> config.sh
+          if make vpn-on; then echo "Unexpected VPN connectivity"; exit 1; fi
+          # Ensure failure was due to unavailable upstream, not skipped setup.
+          podman inspect -f '{{.State.Running}}' safe-space-vpn | grep -Fx true
+          podman inspect -f '{{.State.Running}}' safe-space-egress | grep -Fx true
+          v4=$(podman exec safe-space-egress ip -4 route show default)
+          v6=$(podman exec safe-space-egress ip -6 route show default)
+          test -z "$v4$v6"
+          for url in https://example.com/ https://1.1.1.1/; do
+            code=$(podman exec --user dev safe-space-rdp-desktop curl --noproxy '' -x http://10.253.87.10:3128 -ksS --max-time 35 -o /dev/null -w '%{http_connect}' "$url" 2>/dev/null || true)
+            test "$code" = 502
+          done
+          if make vpn-status; then echo "Unexpected healthy VPN status"; exit 1; fi
+          make vpn-off
+          make vpn-status
+          make check CHECK_MODE=offline
+          after=$(podman inspect -f '{{.Id}} {{.State.StartedAt}}' safe-space-rdp-desktop)
+          test "$before" = "$after"
       - name: Diagnostics
         if: failure()
         run: |
           podman ps -a || true
           podman logs safe-space-rdp-desktop || true
           podman logs safe-space-egress || true
+          podman logs safe-space-vpn || true
+          sudo journalctl -k --no-pager -n 100 || true
           journalctl --user -u safe-space-rdp-relay.service --no-pager -n 100 || true
       - name: Cleanup
         if: always()

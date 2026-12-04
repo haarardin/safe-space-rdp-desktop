@@ -54,9 +54,13 @@ up: ## Recreate desktop, configured egress and local RDP relay
 	source scripts/desktop.sh
 	source scripts/egress.sh
 	desktop_prepare
+	trap 'rc=$$?; trap - EXIT; if (( rc != 0 )); then stop_relay; (remove "$$NAME") || true; egress_shutdown || echo "WARNING: rollback incomplete" >&2; fi; exit "$$rc"' EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
 	egress "$$EGRESS_MODE"
 	desktop_start
-	if ! relay; then (remove "$$NAME") || true; egress_shutdown || true; die "RDP relay startup failed"; fi
+	relay || die "RDP relay startup failed"
+	trap - EXIT INT TERM
 	echo "Remmina RDP: $$RDP_BIND_ADDRESS:$$RDP_PORT, user dev"
 	unlock_lifecycle
 	if [[ "$$EGRESS_MODE" == vpn ]]; then vpn_probe; fi

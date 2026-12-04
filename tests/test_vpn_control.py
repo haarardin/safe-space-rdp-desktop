@@ -76,3 +76,21 @@ vpn_status
 """)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("stopped containers remain", r.stderr)
+
+    def test_probe_rejects_replaced_generation(self):
+        r = self.shell("""
+NAME=desktop PROXY=proxy VPN=vpn NETWORK=internal TRANSIT=transit UPLINK=uplink
+PROXY_IP=10.253.87.10
+generation=old
+vpn_generation() { echo "$generation"; }
+running() { return 0; }
+validate_attachment() { return 0; }
+no_default() { return 0; }
+podman() {
+    if [[ $1 == inspect ]]; then echo MODE=vpn; else generation=new; fi
+}
+die() { echo "$*" >&2; exit 1; }
+vpn_probe
+""")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("VPN changed during probe", r.stderr)

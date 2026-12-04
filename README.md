@@ -165,3 +165,18 @@ gst-launch-1.0 filesrc location=/tmp/mic.wav ! wavparse ! audioconvert ! pulsesi
 ```
 
 This draft is not yet runtime-validated on Debian/Podman/Remmina or with an actual VPN server. Static CI is not evidence that RDP/audio or network behavior works. The previous draft used rootful Podman and host nftables; if you started it, stop those old rootful containers and verify/remove only its dedicated nftables table/network manually. Rootless does not manage old rootful resources. Existing local data must be backed up and checked for ownership. Never remove unrelated networks or host firewall tables.
+
+### Rootless cleanup failures
+
+The CI runner is pinned to Ubuntu 24.04 because Ubuntu 26.04 has a reported AppArmor/pasta signal-denial regression ([runner-images #15182](https://github.com/actions/runner-images/issues/15182)). Debian's related [bug #1100135](https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1100135) is marked fixed in apparmor 4.1.0~beta5-4. If cleanup fails locally, inspect the installed versions and kernel audit log:
+
+```bash
+podman version
+apt-cache policy podman netavark aardvark-dns passt apparmor
+sudo journalctl -k -b --no-pager | grep -Ei 'apparmor.*DENIED|pasta'
+podman ps -a --filter name=safe-space
+```
+
+Do not disable AppArmor or reset Podman. Check installed security updates and the actual denial first. A cleanup error remains an error; the project attempts both egress components but cannot guarantee shutdown when the runtime itself refuses operations.
+
+Runtime CI also uses a **reject-only SOCKS test fixture** to verify that unavailable VPN upstream traffic returns 502, VPN status fails, and host-side VPN-off preserves the desktop container. This is not a real VPN tunnel test and cannot demonstrate AmneziaWG compatibility or the expected exit IP.

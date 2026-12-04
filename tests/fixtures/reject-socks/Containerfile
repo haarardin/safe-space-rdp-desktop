@@ -1,0 +1,5 @@
+# Test fixture only: never establishes an outbound connection.
+FROM localhost/safe-space-rdp-desktop:local
+COPY reject.py /usr/local/bin/reject-socks.py
+HEALTHCHECK NONE
+ENTRYPOINT ["python3", "-B", "/usr/local/bin/reject-socks.py"]

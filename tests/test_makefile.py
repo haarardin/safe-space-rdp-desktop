@@ -15,7 +15,8 @@ class TestMakeRecipes(unittest.TestCase):
 
     def test_relay_failure_cleanup(self):
         output = self.dry_run("up")
-        self.assertIn('(remove "$NAME") || true; egress_shutdown || true', output)
+        self.assertIn('(remove "$NAME") || true; egress_shutdown || echo', output)
+        self.assertIn('trap - EXIT INT TERM', output)
         self.assertIn('$RDP_BIND_ADDRESS:$RDP_PORT', output)
 
     def test_rdp_restart_shell_variable(self):
