@@ -10,7 +10,8 @@ MOUNTS=() EXTRA_BLOCK_CIDRS=() VPN_ARGS=()
 [[ ! -f config.sh ]] || source config.sh
 DATA_DIR=$(realpath -m -- "$DATA_DIR")
 # Keep lifecycle lock FD out of long-lived container monitor processes.
-podman() { command podman "$@" 9>&-; }
+podman() { command podman --remote=false "$@" 9>&-; }
+export -f podman
 NAME=safe-space-rdp-desktop
 IMAGE=localhost/safe-space-rdp-desktop:local
 PROXY_IMAGE=localhost/safe-space-egress:local

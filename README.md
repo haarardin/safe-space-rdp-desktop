@@ -113,7 +113,7 @@ make logs SERVICE=safe-space-egress
 make logs SERVICE=safe-space-vpn
 ```
 
-Check expects the configured EGRESS_MODE, or explicitly pass CHECK_MODE=direct, CHECK_MODE=vpn or CHECK_MODE=offline after switching. A missing/crashed proxy is a failure in online modes, not an offline success. It checks RDP negotiation, direct egress, proxy HTTP/CONNECT denial and peer DNS/HTTP. Test offline as well. For VPN, compare exit IP before/after, then run make check-vpn to interrupt the VPN and verify both DNS-name and literal-IP egress fail. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
+Check expects the configured EGRESS_MODE, or explicitly pass CHECK_MODE=direct, CHECK_MODE=vpn or CHECK_MODE=offline after switching. A missing/crashed proxy is a failure in online modes, not an offline success. It checks RDP/TLS negotiation, direct egress, external DNS denial, proxy HTTP/CONNECT denial, peer DNS/HTTP, RDP peer isolation and an actual listening host HTTP service. The host canary binds a temporary listener to the host IPv4 selected for internet routing and closes it after testing. No user data is served. If a valid non-loopback host address cannot be determined, the check fails rather than claiming isolation. Test offline as well. For VPN, compare exit IP before/after, then run make check-vpn to interrupt the VPN and verify both DNS-name and literal-IP egress fail. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
 
 From RDP terminal:
 ```bash

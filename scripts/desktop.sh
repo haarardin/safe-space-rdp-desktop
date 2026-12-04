@@ -25,7 +25,7 @@ relay() {
     stop_relay
     systemd-run --user --unit="$RELAY" --collect --property=Restart=on-failure --property=Type=exec \
         "$(command -v socat)" "TCP4-LISTEN:$RDP_PORT,bind=127.0.0.1,reuseaddr,fork" \
-        "EXEC:$(command -v podman) exec -i --user dev $NAME nc 127.0.0.1 3389,nofork" 9>&- || return 1
+        "EXEC:$(type -P podman) exec -i --user dev $NAME nc 127.0.0.1 3389,nofork" 9>&- || return 1
     if ! systemctl --user is-active --quiet "$RELAY"; then die "RDP relay failed"; fi
 }
 desktop_prepare() {

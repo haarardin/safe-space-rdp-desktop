@@ -113,4 +113,5 @@ run curl --noproxy '*' -fsS --max-time 5 "http://$PEER:18080/" >/dev/null
 # A peer must not be able to connect to the XRDP service.
 peer_target=$(podman inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" "$NAME")
 podman exec "$PEER" python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(3); rc=s.connect_ex((sys.argv[1],3389)); s.close(); assert rc != 0, "RDP exposed to peer"' "$peer_target"
+python3 tests/lan-canary.py "$MODE" "$proxy"
 echo "PASS: RDP negotiation, direct egress denial, proxy mode, Go/GStreamer and internal peers"
