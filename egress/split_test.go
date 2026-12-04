@@ -5,6 +5,8 @@ import (
  "errors"
  "net"
  "net/netip"
+ "net/http"
+ "net/http/httptest"
  "strings"
  "testing"
 )
@@ -41,4 +43,18 @@ func TestSplitDNSMixedAnswersAndDenial(t *testing.T){
  if e:=validateSplitProbe(p,"9.9.9.9:443",false);e!=nil{t.Fatal(e)}
  if e:=validateSplitProbe(p,"192.168.1.1:443",true);e==nil{t.Fatal("private probe allowed")}
  if e:=validateSplitProbe(p,"9.9.9.9:443",true);e==nil{t.Fatal("wrong route accepted")}
+}
+
+func TestSplitHTTPConnectNeverFallsBack(t *testing.T) {
+ prefixes,_:=parseVPNPrefixes("8.8.8.0/24")
+ p:=&policy{vpnPrefixes:prefixes,blocked:[]netip.Prefix{netip.MustParsePrefix("192.168.0.0/16")}}
+ p.resolve=func(context.Context,string,string)([]netip.Addr,error){
+  return []netip.Addr{netip.MustParseAddr("9.9.9.9"),netip.MustParseAddr("8.8.8.8")},nil
+ }
+ vpnCalls:=0
+ p.dial=splitDial(prefixes,func(context.Context,string,string)(net.Conn,error){t.Fatal("protected target leaked to direct dialer");return nil,denied},func(_ context.Context,_,a string)(net.Conn,error){vpnCalls++;if a!="8.8.8.8:443"{t.Fatal(a)};return nil,errors.New("upstream unavailable")})
+ h:=handler(p,netip.MustParsePrefix("10.253.87.0/24"))
+ r:=httptest.NewRequest(http.MethodConnect,"mixed.example:443",nil);r.RemoteAddr="10.253.87.20:1234"
+ w:=httptest.NewRecorder();h.ServeHTTP(w,r)
+ if w.Code!=502||vpnCalls!=1{t.Fatalf("status=%d VPN calls=%d",w.Code,vpnCalls)}
 }

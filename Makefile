@@ -62,8 +62,13 @@ up: ## Recreate desktop, configured egress and local RDP relay
 	relay || die "RDP relay startup failed"
 	trap - EXIT INT TERM
 	echo "Remmina RDP: $$RDP_BIND_ADDRESS:$$RDP_PORT, user dev"
-	unlock_lifecycle
-	if [[ "$$EGRESS_MODE" == vpn || "$$EGRESS_MODE" == split ]]; then vpn_probe; fi
+	if [[ "$$EGRESS_MODE" == vpn || "$$EGRESS_MODE" == split ]]; then
+	    generation=$$(vpn_generation) || die "VPN components unavailable"
+	    unlock_lifecycle
+	    vpn_probe "$$EGRESS_MODE" "$$generation"
+	else
+	    unlock_lifecycle
+	fi
 
 down: ## Stop relay and remove runtime containers; keep all data
 	source "$(ROOT)/scripts/common.sh"
@@ -88,6 +93,11 @@ egress: ## Apply EGRESS_MODE from config.sh without restarting desktop
 	lock_lifecycle
 	source scripts/egress.sh
 	egress "$$EGRESS_MODE"
+	if [[ "$$EGRESS_MODE" == vpn || "$$EGRESS_MODE" == split ]]; then
+	    generation=$$(vpn_generation) || die "VPN components unavailable"
+	    unlock_lifecycle
+	    vpn_probe "$$EGRESS_MODE" "$$generation"
+	fi
 
 egress-direct: ## Switch to filtered direct internet
 egress-vpn: ## Switch to VPN-only egress
@@ -99,7 +109,11 @@ egress-direct egress-vpn egress-split egress-offline:
 	lock_lifecycle
 	source scripts/egress.sh
 	egress "$(patsubst egress-%,%,$@)"
-	if [[ "$(patsubst egress-%,%,$@)" == split ]]; then unlock_lifecycle; vpn_probe; fi
+	if [[ "$(patsubst egress-%,%,$@)" == split || "$(patsubst egress-%,%,$@)" == vpn ]] && running "$$NAME"; then
+	    generation=$$(vpn_generation) || die "VPN components unavailable"
+	    unlock_lifecycle
+	    vpn_probe "$(patsubst egress-%,%,$@)" "$$generation"
+	fi
 
 vpn-on: ## Enable configured split VPN or full VPN from host; keep desktop/RDP running
 	source "$(ROOT)/scripts/common.sh"
@@ -107,8 +121,11 @@ vpn-on: ## Enable configured split VPN or full VPN from host; keep desktop/RDP r
 	source scripts/egress.sh
 	running "$$NAME" || die "Run make up first"
 	if [[ "$$EGRESS_MODE" == split ]]; then egress split; else egress vpn; fi
+	mode=vpn
+	if [[ "$$EGRESS_MODE" == split ]]; then mode=split; fi
+	generation=$$(vpn_generation) || die "VPN components unavailable"
 	unlock_lifecycle
-	vpn_probe
+	vpn_probe "$$mode" "$$generation"
 
 vpn-off: ## Disconnect VPN and disable internet; keep desktop/RDP running
 	source "$(ROOT)/scripts/common.sh"

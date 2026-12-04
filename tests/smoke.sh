@@ -68,6 +68,7 @@ if [[ $MODE != offline ]]; then
     podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-egress | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$NETWORK" "${others[@]}"
     if [[ $MODE == split ]]; then
         actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' safe-space-egress)
+        python3 scripts/split-topology.py safe-space-egress "$UPLINK" "$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")"
         python3 scripts/connect-probe.py "$PROXY_IP" "$(sed -n 's/^VPN_SPLIT_PROBE=//p' <<<"$actual")" 200
         python3 scripts/connect-probe.py "$PROXY_IP" "$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")" 200
     fi

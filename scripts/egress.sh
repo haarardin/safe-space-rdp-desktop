@@ -76,6 +76,7 @@ egress() (
         if ! validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || ! no_default "$PROXY"; then die "Bad VPN proxy topology"; fi
     elif [[ $mode == split ]]; then
         validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
+        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "$DIRECT_SPLIT_PROBE"
     else
         if ! validate_attachment "$PROXY" "$NETWORK" "$UPLINK"; then die "Bad direct proxy topology"; fi
     fi
@@ -105,20 +106,25 @@ vpn_generation() {
 
 # A listening proxy alone does not establish that the VPN tunnel works.
 vpn_probe() {
-    local actual before after i
+    local actual before after i expected=${1:-} snapshot=${2:-}
     before=$(vpn_generation) || die "VPN components are not available"
+    [[ -z "$snapshot" || "$snapshot" == "$before" ]] || die "VPN generation changed before probe"
     running "$NAME" || die "Desktop is not running"
     running "$PROXY" || die "VPN proxy is not running"
     running "$VPN" || die "VPN adapter is not running"
     validate_attachment "$NAME" "$NETWORK" || die "Unsafe desktop topology"
     no_default "$NAME" || die "Unexpected desktop default route"
     actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY")
+    if [[ -n "$expected" ]]; then
+        grep -Fxq "MODE=$expected" <<<"$actual" || die "Requested VPN mode changed before probe"
+    fi
     if grep -Fxq 'MODE=split' <<<"$actual"; then
         validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
         validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || die "Unexpected VPN topology"
         local protected direct
         protected=$(sed -n 's/^VPN_SPLIT_PROBE=//p' <<<"$actual")
         direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
+        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "$direct"
         for ((i=0;i<4;i++)); do
             after=$(vpn_generation) || die "VPN stopped during probe"
             [[ "$before" == "$after" ]] || die "VPN changed during probe"
@@ -169,6 +175,18 @@ vpn_status() {
         if running "$VPN"; then die "Inconsistent direct mode: VPN adapter still running"; fi
         echo "VPN disabled: direct proxy mode is active"
         return 0
+    fi
+    if grep -Fxq 'MODE=split' <<<"$actual" && ! running "$VPN"; then
+        local direct
+        direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
+        validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
+        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "$direct"
+        if python3 scripts/connect-probe.py "$PROXY_IP" "$direct" 200; then
+            echo "Split mode degraded: VPN adapter stopped; direct numeric path available" >&2
+        else
+            echo "Split mode degraded: VPN adapter stopped; direct probe also failed" >&2
+        fi
+        return 1
     fi
     vpn_probe
 }

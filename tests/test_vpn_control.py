@@ -111,3 +111,26 @@ printf '%s\n' "${args[0]}"
 """)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "/etc/safe-space/vpn-config")
+
+    def test_probe_rejects_wrong_mode_before_network_probe(self):
+        r = self.shell("""
+NAME=desktop PROXY=proxy VPN=vpn NETWORK=internal TRANSIT=transit UPLINK=uplink
+vpn_generation() { echo generation; }
+running() { return 0; }
+validate_attachment() { return 0; }
+no_default() { return 0; }
+podman() { echo MODE=vpn; }
+die() { echo "$*" >&2; exit 1; }
+vpn_probe split generation
+""")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Requested VPN mode changed", r.stderr)
+
+    def test_probe_rejects_changed_generation_before_probe(self):
+        r = self.shell("""
+vpn_generation() { echo new; }
+die() { echo "$*" >&2; exit 1; }
+vpn_probe split old
+""")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("generation changed before probe", r.stderr)

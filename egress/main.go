@@ -113,7 +113,10 @@ func handler(p *policy,clients netip.Prefix) http.Handler {
    done:=make(chan struct{},2)
    go func(){io.Copy(c,buf);if x,ok:=c.(interface{CloseWrite()error});ok{x.CloseWrite()};done<-struct{}{}}()
    go func(){io.Copy(client,c);if x,ok:=client.(interface{CloseWrite()error});ok{x.CloseWrite()};done<-struct{}{}}()
-   <-done; <-done;return
+   <-done
+   // A half-closed tunnel must not occupy a worker for 12 hours.
+   grace:=time.Now().Add(30*time.Second);client.SetDeadline(grace);c.SetDeadline(grace)
+   <-done;return
   }
   if r.URL.Scheme!="http"||r.URL.Host==""||r.URL.User!=nil{http.Error(w,"absolute HTTP URL required",400);return}
   out:=r.Clone(r.Context());out.RequestURI="";out.Host=out.URL.Host

@@ -443,7 +443,7 @@ The first command rebuilds only the proxy image. Applying split mode
 recreates egress containers, not the desktop or RDP relay. In split
 mode the kill-switch test requires a 502 for the selected numeric endpoint
 while a nonselected numeric endpoint must keep returning CONNECT 200,
-then checks recovery. The numeric TCP probes establish reachability, not
+then checks recovery. Split startup and tests also verify the direct probe route uses the uplink source address and there is no IPv6 default route. A stopped VPN adapter is reported as degraded, even if the direct probe succeeds. The numeric TCP probes establish reachability, not
 an exit-IP attestation. Verify actual route externally with controlled
 public endpoints or VPN server-side observations; a single IP-check
 website only demonstrates the route chosen for that site's IP.

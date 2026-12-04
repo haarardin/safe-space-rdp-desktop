@@ -17,7 +17,7 @@ jobs:
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
       - name: Build actual images
-        run: make build vpn-build
+        run: make build-egress build-desktop vpn-build
       - name: Verify real adapter secret mount with read-only rootfs and runc
         run: |
           secret=safe-space-ci-mount-test
