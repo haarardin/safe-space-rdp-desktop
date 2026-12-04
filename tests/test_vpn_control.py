@@ -94,3 +94,20 @@ vpn_probe
 """)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("VPN changed during probe", r.stderr)
+
+    def test_secret_mount_path_matches_image_and_custom_token(self):
+        script = (ROOT / "scripts/egress.sh").read_text()
+        image = (ROOT / "vpn/amnezia/Containerfile").read_text()
+        fixture = (ROOT / "tests/fixtures/reject-socks/Containerfile").read_text()
+        self.assertIn("target=/etc/safe-space/vpn-config,uid=65532,gid=65532,mode=0400", script)
+        self.assertIn("-config /etc/safe-space/vpn-config", script)
+        self.assertIn("install -o 65532 -g 65532 -m 0400 /dev/null /etc/safe-space/vpn-config", image)
+        self.assertIn("install -o 65532 -g 65532 -m 0400 /dev/null /etc/safe-space/vpn-config", fixture)
+        self.assertNotIn("/run/secrets/vpn-config", script)
+        r = self.shell(r"""
+arg=@CONFIG@
+args+=("${arg//@CONFIG@/\/etc\/safe-space\/vpn-config}")
+printf '%s\n' "${args[0]}"
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "/etc/safe-space/vpn-config")

@@ -31,6 +31,8 @@ VPN_IMAGE=localhost/safe-space-amnezia:local
 # SOCKS5 TCP CONNECT by numeric IPv4, and NEVER dial application traffic
 # outside its tunnel. It runs unprivileged with no devices/capabilities.
 # Tokens @TRANSIT_IP@ and @CONFIG@ are replaced in these arguments.
+# Custom images must pre-create an empty /etc/safe-space/vpn-config file
+# (owner 65532:65532, mode 0400); Podman mounts the real secret at runtime.
 VPN_ARGS=()
 MOUNTS=(
     # "$HOME/projects/my-service|/mnt/my-service|rw"

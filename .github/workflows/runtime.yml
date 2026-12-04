@@ -18,6 +18,21 @@ jobs:
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
       - name: Build actual images
         run: make build vpn-build
+      - name: Verify real adapter secret mount with read-only rootfs and runc
+        run: |
+          secret=safe-space-ci-mount-test
+          printf '%s\n' 'ci-test-only-not-a-real-vpn-key' | podman secret create "$secret" -
+          trap 'podman secret rm "$secret" >/dev/null' EXIT
+          podman run --rm --runtime=runc --network none \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --http-proxy=false --no-hosts \
+            --secret "$secret,target=/etc/safe-space/vpn-config,uid=65532,gid=65532,mode=0400" \
+            --entrypoint /bin/sh localhost/safe-space-amnezia:local -ec '
+              test "$(stat -c "%u:%g:%a" /etc/safe-space/vpn-config)" = "65532:65532:400"
+              grep -Fxq "ci-test-only-not-a-real-vpn-key" /etc/safe-space/vpn-config
+              awk '\''$2 == "/" && $4 ~ /(^|,)ro(,|$)/ { ok=1 } END { exit !ok }'\'' /proc/mounts
+              echo "PASS: read-only rootfs and mounted secret readable by adapter UID"
+            '
       - name: Start desktop and test direct mode
         run: |
           printf '%s\n' 'CI-temporary-password-123!' 'CI-temporary-password-123!' | make password

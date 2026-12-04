@@ -38,11 +38,11 @@ egress() (
         podman image exists "$VPN_IMAGE" || die "Build provider: make vpn-build"
         local args=() arg
         case "$VPN_PROVIDER" in
-            amnezia) args=(-config /run/secrets/vpn-config -socks-listen "$VPN_IP:1080" -http-listen "") ;;
+            amnezia) args=(-config /etc/safe-space/vpn-config -socks-listen "$VPN_IP:1080" -http-listen "") ;;
             custom)
                 for arg in "${VPN_ARGS[@]}"; do
                     arg=${arg//@TRANSIT_IP@/$VPN_IP}
-                    args+=("${arg//@CONFIG@/\/run\/secrets\/vpn-config}")
+                    args+=("${arg//@CONFIG@/\/etc\/safe-space\/vpn-config}")
                 done
                 ;;
             *) die "Unknown VPN_PROVIDER" ;;
@@ -52,7 +52,7 @@ egress() (
             --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
             --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 \
             --read-only --http-proxy=false --no-hosts \
-            --secret "$VPN_SECRET,target=vpn-config,uid=65532,gid=65532,mode=0400" \
+            --secret "$VPN_SECRET,target=/etc/safe-space/vpn-config,uid=65532,gid=65532,mode=0400" \
             "$VPN_IMAGE" "${args[@]}" >/dev/null
         if ! validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || ! running "$VPN"; then
             die "Bad VPN adapter topology or startup"

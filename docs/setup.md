@@ -373,6 +373,8 @@ permission error inspect installed Podman/netavark/passt/AppArmor versions and
 kernel audit messages (see README troubleshooting). Do not reset Podman,
 disable AppArmor, or remove unrelated containers/networks.
 
+If runc reports a read-only filesystem error while mounting /run/secrets/vpn-config, update the checkout and rebuild the VPN adapter with make vpn-build before make up. The new image pre-creates an empty mount point at /etc/safe-space/vpn-config, and the launcher uses an absolute secret target. Do not remove --read-only. Custom providers must pre-create the same mount point. No VPN credentials are baked into images.
+
 If secret creation fails, check podman version and the exact error. Some older Podman releases fail with secret create --replace for a nonexistent secret; the project now uses plain create for first-time secrets. Do not remove unrelated secrets.
 
 When finished, save work and run make down. It disconnects RDP and removes
