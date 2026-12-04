@@ -29,7 +29,8 @@ jobs:
           make check CHECK_MODE=direct
       - name: Test offline mode and recreation
         run: |
-          make egress-offline
+          make vpn-off
+          make vpn-status
           make check CHECK_MODE=offline
           make up
           podman exec --user dev safe-space-rdp-desktop test -f /home/dev/ci-persistence

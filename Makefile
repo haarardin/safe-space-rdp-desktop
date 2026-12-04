@@ -12,7 +12,7 @@ export SERVICE CHECK_MODE
 
 .PHONY: help build build-desktop build-egress vpn-build password network-ensure \
         up down rdp-restart egress egress-direct egress-vpn egress-offline \
-        shell logs status fingerprint check check-vpn test
+        vpn-on vpn-off vpn-status shell logs status fingerprint check check-vpn test
 
 help: ## Show available targets
 	@printf '%s\n' 'Safe Space RDP Desktop' '' 'Usage: make <target>' ''
@@ -90,6 +90,26 @@ egress-direct egress-vpn egress-offline:
 	lock_lifecycle
 	source scripts/egress.sh
 	egress "$(patsubst egress-%,%,$@)"
+
+vpn-on: ## Enable VPN-only internet from the host; keep desktop/RDP running
+	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
+	source scripts/egress.sh
+	running "$NAME" || die "Run make up first (EGRESS_MODE=vpn or offline)"
+	egress vpn
+	vpn_probe
+
+vpn-off: ## Disconnect VPN and disable internet; keep desktop/RDP running
+	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
+	source scripts/egress.sh
+	egress offline
+
+vpn-status: ## Show VPN topology and test actual HTTPS connectivity
+	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
+	source scripts/egress.sh
+	vpn_status
 
 shell: ## Open a shell as the unprivileged desktop user
 	source "$(ROOT)/scripts/common.sh"

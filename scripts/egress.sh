@@ -74,3 +74,43 @@ egress() {
     fi
     echo "Egress mode: $mode"
 }
+
+# A listening proxy alone does not establish that the VPN tunnel works.
+vpn_probe() {
+    local actual
+    running "$NAME" || die "Desktop is not running"
+    running "$PROXY" || die "VPN proxy is not running"
+    running "$VPN" || die "VPN adapter is not running"
+    validate_attachment "$NAME" "$NETWORK" || die "Unsafe desktop topology"
+    no_default "$NAME" || die "Unexpected desktop default route"
+    validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || die "Proxy is not VPN-only"
+    no_default "$PROXY" || die "Unexpected proxy default route"
+    validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || die "Unexpected VPN topology"
+    actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY")
+    grep -Fxq 'MODE=vpn' <<<"$actual" || die "Proxy not in VPN mode"
+    local i
+    for ((i=0;i<4;i++)); do
+        if podman exec --user dev "$NAME" curl --noproxy '' \
+            -x "http://$PROXY_IP:3128" -fsS --connect-timeout 10 --max-time 35 \
+            https://example.com/ -o /dev/null; then
+            echo "VPN-only HTTPS probe passed"
+            return 0
+        fi
+        sleep 2
+    done
+    die "VPN HTTPS probe failed; no direct fallback. Inspect VPN/proxy logs or run make vpn-off."
+}
+vpn_status() {
+    if ! running "$PROXY"; then
+        if running "$VPN"; then echo "VPN adapter running, proxy unavailable"; return 1; fi
+        echo "VPN offline (no running egress proxy or adapter)"
+        return 0
+    fi
+    local actual
+    actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY")
+    if grep -Fxq 'MODE=direct' <<<"$actual"; then
+        echo "VPN disabled: direct proxy mode is active"
+        return 0
+    fi
+    vpn_probe
+}

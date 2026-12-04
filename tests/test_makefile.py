@@ -17,3 +17,20 @@ class TestMakeRecipes(unittest.TestCase):
         output = self.dry_run("up")
         self.assertIn('remove "$NAME"; remove "$PROXY"; remove "$VPN"', output)
         self.assertIn('$RDP_BIND_ADDRESS:$RDP_PORT', output)
+
+    def test_rdp_restart_shell_variable(self):
+        self.assertIn('running "$NAME"', self.dry_run("rdp-restart"))
+
+    def test_vpn_controls(self):
+        on = self.dry_run("vpn-on")
+        off = self.dry_run("vpn-off")
+        self.assertIn('running "$NAME"', on)
+        self.assertIn("egress vpn", on)
+        self.assertIn("vpn_probe", on)
+        self.assertIn("egress offline", off)
+        for recipe in (on, off):
+            self.assertIn("lock_lifecycle", recipe)
+            self.assertNotIn("egress direct", recipe)
+            self.assertNotIn("desktop_start", recipe)
+            self.assertNotIn("desktop_prepare", recipe)
+        self.assertIn("vpn_status", self.dry_run("vpn-status"))

@@ -78,7 +78,7 @@ The Go proxy implements HTTP forwarding and CONNECT for public IPv4 TCP. It deni
 
 The host routes are snapshotted for the destination denylist when egress starts. Re-run the same egress mode after routing changes, or go offline before changing routes. Wide VPN split-default routes can intentionally deny internet; choose an appropriate configuration. EXTRA_BLOCK_CIDRS can include router WAN addresses and other site-specific destinations. Proxy protection is not a guarantee against public relays, malicious trusted peers or kernel/runtime vulnerabilities. Podman/Netavark may use its own firewall internally; this project does not install or rely on a separately maintained host nftables ruleset. A compromised gateway or VPN adapter is in the trust boundary.
 
-## VPN providers
+## VPN-first operation from the host
 
 The bundled experimental AmneziaWG adapter uses [synacker/amnezia-proxy](https://github.com/synacker/amnezia-proxy), pinned to a specific upstream commit in vpn/amnezia/Containerfile. It uses a userspace netstack, no TUN device or capabilities, SOCKS5 TCP only. It is a small third-party project, not the official Amnezia client and not independently audited. Review it before use; no claim of tested compatibility with your specific AWG config/server.
 
@@ -92,8 +92,24 @@ VPN_CONFIG="$HOME/.config/safe-space/awg.conf"
 VPN_IMAGE=localhost/safe-space-amnezia:local
 
 make vpn-build
-make egress-vpn
+# First launch (or recreate) with EGRESS_MODE=vpn:
+make up
+make vpn-status
+make check CHECK_MODE=vpn
+make check-vpn
 ```
+
+With the desktop running, control VPN from the Debian host (including via SSH), never from inside the desktop:
+
+```bash
+make vpn-off              # remove proxy and VPN; external internet unavailable
+make check CHECK_MODE=offline
+make vpn-on               # recreate VPN-only egress and verify HTTPS
+make vpn-status           # report actual mode; probe HTTPS in VPN mode
+make check CHECK_MODE=vpn
+```
+
+These targets do not recreate the desktop, alter its mounts, or restart the RDP relay. Active external connections can break. VPN-off deliberately means offline, not direct internet. Direct internet requires the separate explicit `make egress-direct` command. The switches are runtime-only: `make up` and `make egress` still use EGRESS_MODE in config.sh, so keep EGRESS_MODE=vpn (or offline) to prevent accidental direct startup. The status/enable probe validates topology and an HTTPS request, not the expected public exit IP; compare that separately against your VPN provider. An unsuccessful probe returns nonzero and never switches to direct mode.
 
 For another VPN implementation set VPN_PROVIDER=custom, VPN_IMAGE to your locally built/reviewed image, and VPN_ARGS to its command args. Tokens @TRANSIT_IP@ and @CONFIG@ are replaced with the adapter transit address and mounted secret path. The image must run as UID/GID 65532 without capabilities/devices, provide unauthenticated SOCKS5 TCP CONNECT by numeric IPv4 at @TRANSIT_IP@:1080, and never dial forwarded traffic outside its tunnel. Its own endpoint connection is necessarily on the uplink. Other VPN clients requiring TUN or NET_ADMIN are not currently supported by this restricted adapter contract. Changing providers does not require desktop rebuild. No arbitrary Podman options or host sockets are exposed.
 
