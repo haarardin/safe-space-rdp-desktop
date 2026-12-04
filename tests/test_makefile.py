@@ -15,7 +15,7 @@ class TestMakeRecipes(unittest.TestCase):
 
     def test_relay_failure_cleanup(self):
         output = self.dry_run("up")
-        self.assertIn('remove "$NAME"; remove "$PROXY"; remove "$VPN"', output)
+        self.assertIn('(remove "$NAME") || true; egress_shutdown || true', output)
         self.assertIn('$RDP_BIND_ADDRESS:$RDP_PORT', output)
 
     def test_rdp_restart_shell_variable(self):
@@ -27,6 +27,8 @@ class TestMakeRecipes(unittest.TestCase):
         self.assertIn('running "$NAME"', on)
         self.assertIn("egress vpn", on)
         self.assertIn("vpn_probe", on)
+        self.assertLess(on.index("unlock_lifecycle"), on.index("vpn_probe"))
+        self.assertNotIn("lock_lifecycle", self.dry_run("vpn-status"))
         self.assertIn("egress offline", off)
         for recipe in (on, off):
             self.assertIn("lock_lifecycle", recipe)

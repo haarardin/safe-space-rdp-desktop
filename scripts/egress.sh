@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
 # Sourced by the Makefile; not a standalone launcher.
-egress() {
+# Stop traffic before attempting removal. A cleanup error must not prevent
+# attempting to stop the other egress component.
+egress_shutdown() {
+    local failed=0
+    (quiesce_remove "$PROXY") || failed=1
+    (quiesce_remove "$VPN") || failed=1
+    return "$failed"
+}
+
+egress() (
     local mode=$1 blocked
     validate_mode "$mode"
     # Remove old route first. A failed switch never restores direct egress.
-    remove "$PROXY"
-    remove "$VPN"
-    network
+    egress_shutdown || die "Egress cleanup failed; inspect container state before proceeding"
     [[ $mode != offline ]] || { echo "Offline: no egress gateway"; return; }
+    # Roll back partially created containers on failure or interruption.
+    trap 'rc=$?; trap - EXIT; if (( rc != 0 )); then egress_shutdown || echo "WARNING: rollback incomplete" >&2; fi; exit "$rc"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    network
     if running "$NAME"; then
         validate_attachment "$NAME" "$NETWORK" || die "Desktop network differs; run make up"
         local actual
@@ -43,7 +55,7 @@ egress() {
             --secret "$VPN_SECRET,target=vpn-config,uid=65532,gid=65532,mode=0400" \
             "$VPN_IMAGE" "${args[@]}" >/dev/null
         if ! validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || ! running "$VPN"; then
-            remove "$VPN"; die "Bad VPN adapter topology or startup"
+            die "Bad VPN adapter topology or startup"
         fi
         opts+=(--network "$TRANSIT")
         vars+=(-e "SOCKS_UPSTREAM=$VPN_IP:1080" -e "TRANSIT_SUBNET=$TRANSIT_SUBNET")
@@ -54,12 +66,12 @@ egress() {
         --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
         --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 \
         --read-only --http-proxy=false --no-hosts "$PROXY_IMAGE" >/dev/null; then
-        remove "$VPN"; die "Proxy startup failed; no egress"
+        die "Proxy startup failed; rolling back"
     fi
     if [[ $mode == vpn ]]; then
-        if ! validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || ! no_default "$PROXY"; then remove "$PROXY"; remove "$VPN"; die "Bad VPN proxy topology"; fi
+        if ! validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || ! no_default "$PROXY"; then die "Bad VPN proxy topology"; fi
     else
-        if ! validate_attachment "$PROXY" "$NETWORK" "$UPLINK"; then remove "$PROXY"; die "Bad direct proxy topology"; fi
+        if ! validate_attachment "$PROXY" "$NETWORK" "$UPLINK"; then die "Bad direct proxy topology"; fi
     fi
     # The proxy binds to the internal address, not loopback.
     local ready=false
@@ -70,14 +82,25 @@ egress() {
     done
     if [[ $ready != true ]]; then
         podman logs "$PROXY" >&2 || true
-        remove "$PROXY"; remove "$VPN"; die "Egress proxy failed to listen"
+        die "Egress proxy failed to listen"
     fi
     echo "Egress mode: $mode"
+    trap - EXIT INT TERM
+)
+
+vpn_generation() {
+    local name state
+    for name in "$NAME" "$PROXY" "$VPN"; do
+        state=$(podman inspect -f '{{.Id}} {{.State.Running}} {{.State.StartedAt}}' "$name") || return 1
+        [[ "$state" == *" true "* ]] || return 1
+        printf '%s\n' "$state"
+    done
 }
 
 # A listening proxy alone does not establish that the VPN tunnel works.
 vpn_probe() {
-    local actual
+    local actual before after i
+    before=$(vpn_generation) || die "VPN components are not available"
     running "$NAME" || die "Desktop is not running"
     running "$PROXY" || die "VPN proxy is not running"
     running "$VPN" || die "VPN adapter is not running"
@@ -88,11 +111,14 @@ vpn_probe() {
     validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || die "Unexpected VPN topology"
     actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY")
     grep -Fxq 'MODE=vpn' <<<"$actual" || die "Proxy not in VPN mode"
-    local i
     for ((i=0;i<4;i++)); do
+        after=$(vpn_generation) || die "VPN stopped or replaced during probe"
+        [[ "$before" == "$after" ]] || die "VPN changed during probe"
         if podman exec --user dev "$NAME" curl --noproxy '' \
             -x "http://$PROXY_IP:3128" -fsS --connect-timeout 10 --max-time 35 \
             https://example.com/ -o /dev/null; then
+            after=$(vpn_generation) || die "VPN stopped during probe"
+            [[ "$before" == "$after" ]] || die "VPN changed during probe"
             echo "VPN-only HTTPS probe passed"
             return 0
         fi
@@ -103,12 +129,18 @@ vpn_probe() {
 vpn_status() {
     if ! running "$PROXY"; then
         if running "$VPN"; then echo "VPN adapter running, proxy unavailable"; return 1; fi
-        echo "VPN offline (no running egress proxy or adapter)"
+        if exists "$PROXY" || exists "$VPN"; then
+            echo "VPN inactive but stopped containers remain; run make vpn-off" >&2
+            return 1
+        fi
+        echo "VPN offline (no egress proxy or adapter)"
         return 0
     fi
     local actual
     actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY")
     if grep -Fxq 'MODE=direct' <<<"$actual"; then
+        validate_attachment "$PROXY" "$NETWORK" "$UPLINK" || die "Unexpected direct proxy topology"
+        if running "$VPN"; then die "Inconsistent direct mode: VPN adapter still running"; fi
         echo "VPN disabled: direct proxy mode is active"
         return 0
     fi

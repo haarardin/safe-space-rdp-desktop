@@ -56,17 +56,21 @@ up: ## Recreate desktop, configured egress and local RDP relay
 	desktop_prepare
 	egress "$$EGRESS_MODE"
 	desktop_start
-	if ! relay; then remove "$$NAME"; remove "$$PROXY"; remove "$$VPN"; die "RDP relay startup failed"; fi
+	if ! relay; then (remove "$$NAME") || true; egress_shutdown || true; die "RDP relay startup failed"; fi
 	echo "Remmina RDP: $$RDP_BIND_ADDRESS:$$RDP_PORT, user dev"
+	unlock_lifecycle
+	if [[ "$$EGRESS_MODE" == vpn ]]; then vpn_probe; fi
 
 down: ## Stop relay and remove runtime containers; keep all data
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
 	source scripts/desktop.sh
+	source scripts/egress.sh
+	failed=0
+	egress_shutdown || failed=1
 	stop_relay
-	remove "$$NAME"
-	remove "$$PROXY"
-	remove "$$VPN"
+	(remove "$$NAME") || failed=1
+	[[ $$failed == 0 ]] || die "Shutdown incomplete; inspect Podman logs"
 
 rdp-restart: ## Reload RDP bind address and CIDR list (disconnects active RDP)
 	source "$(ROOT)/scripts/common.sh"
@@ -97,6 +101,7 @@ vpn-on: ## Enable VPN-only internet from the host; keep desktop/RDP running
 	source scripts/egress.sh
 	running "$$NAME" || die "Run make up first (EGRESS_MODE=vpn or offline)"
 	egress vpn
+	unlock_lifecycle
 	vpn_probe
 
 vpn-off: ## Disconnect VPN and disable internet; keep desktop/RDP running
@@ -107,7 +112,6 @@ vpn-off: ## Disconnect VPN and disable internet; keep desktop/RDP running
 
 vpn-status: ## Show VPN topology and test actual HTTPS connectivity
 	source "$(ROOT)/scripts/common.sh"
-	lock_lifecycle
 	source scripts/egress.sh
 	vpn_status
 

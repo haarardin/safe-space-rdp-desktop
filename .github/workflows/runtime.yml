@@ -18,12 +18,13 @@ jobs:
       - name: Start desktop and test direct mode
         run: |
           printf '%s\n' 'CI-temporary-password-123!' 'CI-temporary-password-123!' | make password
+          cp config.example.sh config.sh
+          printf '\nEGRESS_MODE=direct\n' >> config.sh
           make up
           make check CHECK_MODE=direct
           podman exec --user dev safe-space-rdp-desktop touch /home/dev/ci-persistence /workspace/ci-persistence
       - name: Test RDP relay reload with multiple CIDRs
         run: |
-          cp config.example.sh config.sh
           printf '\nRDP_ALLOWED_CIDRS=("127.0.0.1/32" "192.168.88.0/24")\n' >> config.sh
           make rdp-restart
           make check CHECK_MODE=direct

@@ -6,7 +6,7 @@ RDP_BIND_ADDRESS=127.0.0.1
 RDP_ALLOWED_CIDRS=("127.0.0.1/32")
 RDP_PORT=3389 CPUS=6 MEMORY=8g SHM_SIZE=2g DATA_DIR=./data
 INTERNAL_SUBNET=10.253.87.0/24 TRANSIT_SUBNET=10.253.88.0/24 UPLINK_SUBNET=10.253.89.0/24
-EGRESS_MODE=direct DNS_IP=1.1.1.1 VPN_PROVIDER=amnezia VPN_CONFIG=./vpn.conf
+EGRESS_MODE=offline DNS_IP=1.1.1.1 VPN_PROVIDER=amnezia VPN_CONFIG=./vpn.conf
 VPN_IMAGE=localhost/safe-space-amnezia:local
 MOUNTS=() EXTRA_BLOCK_CIDRS=() VPN_ARGS=()
 [[ ! -f config.sh ]] || source config.sh
@@ -51,6 +51,21 @@ running() {
     [[ $state == true ]]
 }
 remove() { if exists "$1"; then podman rm -f "$1" >/dev/null; fi; }
+quiesce_remove() {
+    local name=$1 failed=0
+    if ! exists "$name"; then return 0; fi
+    if running "$name"; then
+        podman stop --time 3 "$name" >/dev/null || failed=1
+    fi
+    # Still attempt force removal after stop failure. Do not ignore a Podman error.
+    remove "$name" || failed=1
+    if exists "$name"; then
+        echo "Container remains after removal: $name" >&2
+        return 1
+    fi
+    return "$failed"
+}
+unlock_lifecycle() { flock -u 9; exec 9>&-; }
 lock_lifecycle() {
     # All checkouts use the same fixed container/network identities.
     local dir="/run/user/$(id -u)"

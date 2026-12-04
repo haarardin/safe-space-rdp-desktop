@@ -20,7 +20,7 @@ TRANSIT_SUBNET=10.253.88.0/24
 UPLINK_SUBNET=10.253.89.0/24
 # direct | vpn | offline; for VPN-only startup set vpn (or offline).
 # Host controls: make vpn-on, make vpn-off, make vpn-status.
-EGRESS_MODE=direct
+EGRESS_MODE=offline
 DNS_IP=1.1.1.1
 EXTRA_BLOCK_CIDRS=()
 # amnezia (experimental bundled adapter) or custom
