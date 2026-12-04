@@ -6,7 +6,7 @@ Rootless Podman workstation: Debian 13 + XFCE + XRDP, Remmina audio input/output
 
 ```bash
 sudo apt update
-sudo apt install make podman netavark aardvark-dns uidmap slirp4netns passt iproute2 python3 openssl curl socat remmina remmina-plugin-rdp
+sudo apt install make util-linux podman netavark aardvark-dns uidmap slirp4netns passt iproute2 python3 openssl curl socat remmina remmina-plugin-rdp
 git clone https://github.com/haarardin/safe-space-rdp-desktop.git
 cd safe-space-rdp-desktop
 cp config.example.sh config.sh
@@ -16,11 +16,11 @@ make up
 make fingerprint
 ```
 
-Run as your regular user. Run `make help` to list targets. The Makefile declares the lifecycle explicitly; shared configuration and network/desktop/egress helpers are in scripts/. Rootless Podman and a working user systemd session are required. The desktop image runs XRDP/PAM services as container root (mapped to a subordinate host UID), while dev is mapped to your host UID/GID with keep-id. No privileged mode, NET_ADMIN, host networking, host Podman socket or host audio sockets.
+Run as your regular user. Run `make help` to list targets. The Makefile declares the lifecycle explicitly; shared configuration and network/desktop/egress helpers are in scripts/. Mutating targets and live checks use a per-user lifecycle lock (also across checkouts). Rootless Podman and a working user systemd session are required. The desktop image runs XRDP/PAM services as container root (mapped to a subordinate host UID), while dev is mapped to your host UID/GID with keep-id. No privileged mode, NET_ADMIN, host networking, host Podman socket or host audio sockets.
 
 Remmina: RDP, 127.0.0.1:3389, user dev, Xorg, dynamic resolution; Advanced sound local, microphone sys:pulse. Verify the TLS fingerprint before accepting the certificate; it changes on each container start. For remote use, SSH tunnel to host loopback. Drive redirection is disabled; clipboard is enabled.
 
-RDP is **not published from the internal network**. A host user systemd service runs socat on 127.0.0.1 and uses an unprivileged podman exec + nc to connect to the XRDP service at container localhost:3389. It exposes no host socket to the desktop and requires no additional network attachment. Stop it with the launcher. Requires actual RDP handshake testing on Debian.
+RDP listens only on container loopback and is **not published from the internal network**. A host user systemd service runs socat on 127.0.0.1 and uses an unprivileged podman exec + nc to connect to the XRDP service at container localhost:3389. It exposes no host socket to the desktop and requires no additional network attachment. Stop it with the launcher. Requires actual RDP handshake testing on Debian.
 
 ## Network modes
 
@@ -113,7 +113,7 @@ make logs SERVICE=safe-space-egress
 make logs SERVICE=safe-space-vpn
 ```
 
-Check uses real RDP negotiation, rejects direct egress, tests proxy HTTP/CONNECT denial, internet when enabled and peer DNS/HTTP. Test offline as well. For VPN, compare exit IP before/after, then run make check-vpn to interrupt the VPN and verify both DNS-name and literal-IP egress fail. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
+Check expects the configured EGRESS_MODE, or explicitly pass CHECK_MODE=direct, CHECK_MODE=vpn or CHECK_MODE=offline after switching. A missing/crashed proxy is a failure in online modes, not an offline success. It checks RDP negotiation, direct egress, proxy HTTP/CONNECT denial and peer DNS/HTTP. Test offline as well. For VPN, compare exit IP before/after, then run make check-vpn to interrupt the VPN and verify both DNS-name and literal-IP egress fail. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
 
 From RDP terminal:
 ```bash

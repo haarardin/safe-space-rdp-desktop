@@ -7,7 +7,8 @@ SHELL := /bin/bash
 
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 SERVICE ?= safe-space-rdp-desktop
-export SERVICE
+CHECK_MODE ?=
+export SERVICE CHECK_MODE
 
 .PHONY: help build build-desktop build-egress vpn-build password network-ensure \
         up down egress egress-direct egress-vpn egress-offline \
@@ -22,38 +23,45 @@ build: build-desktop build-egress ## Build desktop and filtering proxy
 
 build-desktop: ## Build Debian workstation with configured APT packages
 	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
 	podman build --http-proxy=false -t "$$IMAGE" .
 
 build-egress: ## Build Go filtering proxy
 	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
 	podman build --http-proxy=false -t "$$PROXY_IMAGE" egress
 
 vpn-build: ## Build the configured bundled VPN provider
 	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
 	[[ "$$VPN_PROVIDER" == amnezia ]] || die "Build custom provider separately"
 	podman build --http-proxy=false -t "$$VPN_IMAGE" vpn/amnezia
 
 password: ## Set the RDP password interactively
 	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
 	source scripts/desktop.sh
 	password
 
 network-ensure: ## Create or validate the internal network
 	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
 	network
 
 up: ## Recreate desktop, configured egress and local RDP relay
 	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
 	source scripts/desktop.sh
 	source scripts/egress.sh
 	desktop_prepare
 	egress "$$EGRESS_MODE"
 	desktop_start
-	relay
+	if ! relay; then remove "$NAME"; remove "$PROXY"; remove "$VPN"; die "RDP relay startup failed"; fi
 	echo "Remmina RDP: 127.0.0.1:$$RDP_PORT, user dev"
 
 down: ## Stop relay and remove runtime containers; keep all data
 	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
 	source scripts/desktop.sh
 	stop_relay
 	remove "$$NAME"
@@ -62,6 +70,7 @@ down: ## Stop relay and remove runtime containers; keep all data
 
 egress: ## Apply EGRESS_MODE from config.sh without restarting desktop
 	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
 	source scripts/egress.sh
 	egress "$$EGRESS_MODE"
 
@@ -71,6 +80,7 @@ egress-offline: ## Disable external egress
 
 egress-direct egress-vpn egress-offline:
 	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
 	source scripts/egress.sh
 	egress "$(patsubst egress-%,%,$@)"
 
@@ -93,10 +103,12 @@ fingerprint: ## Print the RDP TLS certificate fingerprint
 
 check: ## Run live desktop and network smoke tests
 	source "$(ROOT)/scripts/common.sh"
-	bash tests/smoke.sh "$$RDP_PORT" "$$NETWORK" "$$PROXY_IP"
+	lock_lifecycle
+	bash tests/smoke.sh "$RDP_PORT" "$NETWORK" "$PROXY_IP" "${CHECK_MODE:-$EGRESS_MODE}" "$TRANSIT" "$UPLINK"
 
 check-vpn: ## Interrupt VPN and verify no fallback; restart adapter after test
 	source "$(ROOT)/scripts/common.sh"
+	lock_lifecycle
 	bash tests/vpn-failure.sh "$$PROXY_IP" "$$NETWORK" "$$TRANSIT"
 
 test: ## Run static tests without Podman, VPN or RDP

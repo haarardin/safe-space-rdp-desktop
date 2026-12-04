@@ -4,6 +4,11 @@ import (
  "context"
  "errors"
  "net"
+ "io"
+ "bytes"
+ "net/http"
+ "net/http/httptest"
+ "time"
  "net/netip"
  "strings"
  "testing"
@@ -28,4 +33,32 @@ func TestVPNFailureNoFallback(t *testing.T){
  l,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)}
  addr:=l.Addr().String();l.Close()
  if c,e:=socksDial(addr)(context.Background(),"tcp4","1.1.1.1:443");e==nil{c.Close();t.Fatal("unexpected success")}
+}
+
+func TestSOCKSNumericConnect(t *testing.T) {
+ l,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer l.Close()
+ result:=make(chan error,1)
+ go func(){
+  c,e:=l.Accept();if e!=nil{result<-e;return};defer c.Close()
+  c.SetDeadline(time.Now().Add(5*time.Second))
+  greeting:=make([]byte,3);if _,e=io.ReadFull(c,greeting);e!=nil{result<-e;return}
+  if !bytes.Equal(greeting,[]byte{5,1,0}){result<-errors.New("bad greeting");return}
+  if e=writeAll(c,[]byte{5,0});e!=nil{result<-e;return}
+  req:=make([]byte,10);if _,e=io.ReadFull(c,req);e!=nil{result<-e;return}
+  if !bytes.Equal(req,[]byte{5,1,0,1,8,8,4,4,1,187}){result<-errors.New("not numeric IPv4 CONNECT to 8.8.4.4:443");return}
+  result<-writeAll(c,[]byte{5,0,0,1,0,0,0,0,0,0})
+ }()
+ c,e:=socksDial(l.Addr().String())(context.Background(),"tcp4","8.8.4.4:443");if e!=nil{t.Fatal(e)};c.Close()
+ if e=<-result;e!=nil{t.Fatal(e)}
+}
+func TestHTTPDenial(t *testing.T){
+ p:=&policy{blocked:[]netip.Prefix{netip.MustParsePrefix("192.168.0.0/16")}}
+ p.dial=func(context.Context,string,string)(net.Conn,error){t.Fatal("denied destination dialed");return nil,denied}
+ h:=handler(p,netip.MustParsePrefix("10.253.87.0/24"))
+ for _,tc:=range []struct{method,url string}{
+  {"GET","http://192.168.1.1/"},{"CONNECT","192.168.1.1:443"},
+ }{
+  r:=httptest.NewRequest(tc.method,tc.url,nil);r.RemoteAddr="10.253.87.20:1234"
+  w:=httptest.NewRecorder();h.ServeHTTP(w,r);if w.Code!=http.StatusForbidden{t.Fatalf("%s: %d",tc.method,w.Code)}
+ }
 }

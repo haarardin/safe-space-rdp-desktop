@@ -3,7 +3,7 @@ WORKDIR /src
 COPY go.mod main.go ./
 RUN CGO_ENABLED=0 go build -trimpath -o /egress .
 FROM docker.io/library/debian:13-slim
-RUN apt-get update && apt-get install -y --no-install-recommends iproute2 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends iproute2 netcat-openbsd && rm -rf /var/lib/apt/lists/*
 COPY --from=build /egress /usr/local/bin/egress
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/egress"]

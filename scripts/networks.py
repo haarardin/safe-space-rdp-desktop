@@ -18,6 +18,8 @@ def validate(n, name, subnet, internal):
             or n.get("ipv6_enabled") is not False
             or n.get("labels", {}).get(LABEL) != name
             or n.get("options", {}).get("isolate") != "true"
+            or n.get("options", {}).get("mode", "managed") != "managed"
+            or n.get("routes")
             or [s["subnet"] for s in n.get("subnets", [])] != [str(subnet)]):
         raise ValueError(f"Unsafe existing network {name}; do not reuse it")
     if internal and not n.get("dns_enabled"):

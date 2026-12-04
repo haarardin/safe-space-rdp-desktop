@@ -12,10 +12,19 @@ v6=$(podman exec safe-space-egress ip -6 route show default)
 request(){ podman exec --user dev "$name" curl --noproxy '' -x "$proxy" -fsS --max-time 20 https://example.com/ -o /dev/null; }
 request
 podman stop "$vpn" >/dev/null
-trap 'podman start "$vpn" >/dev/null' EXIT
-if request; then echo "FAIL: proxy works after VPN stops" >&2; exit 1; fi
-# Literal IP avoids relying solely on DNS failure.
-if podman exec --user dev "$name" curl --noproxy '' -x "$proxy" -kfsS --max-time 10 https://1.1.1.1/ -o /dev/null; then
-    echo "FAIL: numeric IP works after VPN stops" >&2; exit 1
-fi
-echo "PASS: VPN interruption blocks DNS and numeric-IP egress without fallback. Adapter will be restarted."
+restore(){ podman start "$vpn" >/dev/null; }
+trap restore EXIT
+# The proxy must remain reachable and explicitly reject both CONNECTs as unavailable,
+# rather than treating a crashed proxy, curl, or podman exec as success.
+for url in https://example.com/ https://1.1.1.1/; do
+    code=$(podman exec --user dev "$name" curl --noproxy '' -x "$proxy" -ksS --max-time 35 -o /dev/null -w '%{http_connect}' "$url" 2>/dev/null || true)
+    [[ "$code" == 502 ]] || { echo "FAIL: expected proxy 502 for $url, got $code" >&2; exit 1; }
+done
+restore
+trap - EXIT
+for ((i=0;i<6;i++)); do
+    if request; then echo "PASS: VPN interruption and recovery"; exit 0; fi
+    sleep 2
+done
+echo "FAIL: VPN did not recover" >&2
+exit 1

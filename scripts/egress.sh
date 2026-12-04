@@ -2,12 +2,18 @@
 # Sourced by the Makefile; not a standalone launcher.
 egress() {
     local mode=$1 blocked
-    [[ $mode == direct || $mode == vpn || $mode == offline ]] || die "Use direct, vpn or offline"
+    validate_mode "$mode"
     # Remove old route first. A failed switch never restores direct egress.
     remove "$PROXY"
     remove "$VPN"
     network
     [[ $mode != offline ]] || { echo "Offline: no egress gateway"; return; }
+    if running "$NAME"; then
+        validate_attachment "$NAME" "$NETWORK" || die "Desktop network differs; run make up"
+        local actual
+        actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME")
+        grep -Fxq "SAFE_PROXY_IP=$PROXY_IP" <<<"$actual" || die "Desktop proxy IP changed; run make up"
+    fi
     podman image exists "$PROXY_IMAGE" || die "Run make build first"
     python3 scripts/networks.py ensure "$UPLINK" "$UPLINK_SUBNET" outbound
     blocked=$(python3 scripts/networks.py blocks "${EXTRA_BLOCK_CIDRS[@]}")
@@ -36,7 +42,9 @@ egress() {
             --read-only --http-proxy=false --no-hosts \
             --secret "$VPN_SECRET,target=vpn-config,uid=65532,gid=65532,mode=0400" \
             "$VPN_IMAGE" "${args[@]}" >/dev/null
-        validate_attachment "$VPN" "$TRANSIT" "$UPLINK"
+        if ! validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || ! running "$VPN"; then
+            remove "$VPN"; die "Bad VPN adapter topology or startup"
+        fi
         opts+=(--network "$TRANSIT")
         vars+=(-e "SOCKS_UPSTREAM=$VPN_IP:1080" -e "TRANSIT_SUBNET=$TRANSIT_SUBNET")
     else
@@ -52,6 +60,17 @@ egress() {
         if ! validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || ! no_default "$PROXY"; then remove "$PROXY"; remove "$VPN"; die "Bad VPN proxy topology"; fi
     else
         if ! validate_attachment "$PROXY" "$NETWORK" "$UPLINK"; then remove "$PROXY"; die "Bad direct proxy topology"; fi
+    fi
+    # The proxy binds to the internal address, not loopback.
+    local ready=false
+    for ((i=0;i<30;i++)); do
+        if ! running "$PROXY"; then break; fi
+        if podman exec "$PROXY" nc -z -w 1 "$PROXY_IP" 3128 >/dev/null 2>&1; then ready=true; break; fi
+        sleep .2
+    done
+    if [[ $ready != true ]]; then
+        podman logs "$PROXY" >&2 || true
+        remove "$PROXY"; remove "$VPN"; die "Egress proxy failed to listen"
     fi
     echo "Egress mode: $mode"
 }

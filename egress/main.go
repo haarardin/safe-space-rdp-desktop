@@ -45,6 +45,7 @@ func (p *policy) target(ctx context.Context, address string) (string,error) {
  return net.JoinHostPort(ips[0].String(),strconv.Itoa(n)),nil
 }
 func (p *policy) connect(ctx context.Context, _ string, address string) (net.Conn,error) {
+ ctx,cancel:=context.WithTimeout(ctx,25*time.Second); defer cancel()
  target, err := p.target(ctx,address)
  if err != nil { return nil,err }
  return p.dial(ctx,"tcp4",target)
@@ -87,10 +88,12 @@ func stripHop(h http.Header){
  for _,n:=range []string{"Connection","Proxy-Connection","Keep-Alive","Proxy-Authenticate","Proxy-Authorization","TE","Trailer","Transfer-Encoding","Upgrade"}{h.Del(n)}
 }
 func handler(p *policy,clients netip.Prefix) http.Handler {
- transport:=&http.Transport{Proxy:nil,DialContext:p.connect,DisableKeepAlives:true,ResponseHeaderTimeout:30*time.Second}
+ transport:=&http.Transport{Proxy:nil,DialContext:p.connect,DisableKeepAlives:true,ResponseHeaderTimeout:30*time.Second,MaxResponseHeaderBytes:1<<20}
+ slots:=make(chan struct{},128)
  return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   host,_,e:=net.SplitHostPort(r.RemoteAddr); ip,e2:=netip.ParseAddr(host)
   if e!=nil||e2!=nil||!clients.Contains(ip){http.Error(w,"forbidden client",403);return}
+  select {case slots<-struct{}{}:defer func(){<-slots}();default:http.Error(w,"too many requests",503);return}
   if r.Method==http.MethodConnect {
    c,e:=p.connect(r.Context(),"tcp",r.Host)
    if e!=nil{proxyError(w,e);return}
@@ -136,7 +139,7 @@ func main(){
   return p.dial(ctx,"tcp4",net.JoinHostPort(dns.String(),"53"))
  }}
  p.resolve=resolver.LookupNetIP
- srv:=&http.Server{Addr:listen,Handler:handler(p,clients),ReadHeaderTimeout:10*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:32768}
+ srv:=&http.Server{Addr:listen,Handler:handler(p,clients),ReadHeaderTimeout:10*time.Second,ReadTimeout:2*time.Minute,WriteTimeout:5*time.Minute,IdleTimeout:30*time.Second,MaxHeaderBytes:32768}
  log.Printf("egress mode=%s listen=%s",os.Getenv("MODE"),listen)
  log.Fatal(srv.ListenAndServe())
 }

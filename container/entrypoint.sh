@@ -4,7 +4,7 @@ secret=/run/secrets/rdp-password-hash
 [[ -s "$secret" ]] || { echo "Missing RDP password hash" >&2; exit 1; }
 hash=$(cat "$secret")
 [[ "$hash" == '$6$'* ]] || { echo "Invalid password hash" >&2; exit 1; }
-usermod -p "$hash" dev
+printf 'dev:%s\n' "$hash" | chpasswd -e
 unset hash
 # PAM sessions and GUI applications must receive the proxy even if sesman
 # does not preserve the service process environment.
@@ -47,4 +47,7 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 # Both daemons are essential; stop the container if either dies.
-wait -n "$sesman" "$server"
+wait -n "$sesman" "$server" || true
+# An essential daemon exiting, even successfully, is a service failure.
+echo "XRDP or sesman exited" >&2
+exit 1

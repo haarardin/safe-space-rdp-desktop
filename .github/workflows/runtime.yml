@@ -1,0 +1,41 @@
+name: Rootless runtime checks
+on: [push, pull_request]
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman netavark aardvark-dns uidmap slirp4netns passt socat openssl iproute2
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+      - name: Build actual images
+        run: make build vpn-build
+      - name: Start desktop and test direct mode
+        run: |
+          printf '%s\n' 'CI-temporary-password-123!' 'CI-temporary-password-123!' | make password
+          make up
+          make check CHECK_MODE=direct
+          podman exec --user dev safe-space-rdp-desktop touch /home/dev/ci-persistence /workspace/ci-persistence
+      - name: Test offline mode and recreation
+        run: |
+          make egress-offline
+          make check CHECK_MODE=offline
+          make up
+          podman exec --user dev safe-space-rdp-desktop test -f /home/dev/ci-persistence
+          podman exec --user dev safe-space-rdp-desktop test -f /workspace/ci-persistence
+          make check CHECK_MODE=direct
+      - name: Diagnostics
+        if: failure()
+        run: |
+          podman ps -a || true
+          podman logs safe-space-rdp-desktop || true
+          podman logs safe-space-egress || true
+          journalctl --user -u safe-space-rdp-relay.service --no-pager -n 100 || true
+      - name: Cleanup
+        if: always()
+        run: make down

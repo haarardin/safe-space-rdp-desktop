@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # Sourced by the Makefile; not a standalone launcher.
 storage() {
-    mkdir -p "$DATA_DIR"/{home,workspace,references}
+    mkdir -p "$DATA_DIR"
+    local dir
+    for dir in home workspace references; do
+        [[ ! -L "$DATA_DIR/$dir" ]] || die "Refusing symlinked data directory: $DATA_DIR/$dir"
+        mkdir -p "$DATA_DIR/$dir"
+        [[ -O "$DATA_DIR/$dir" && -d "$DATA_DIR/$dir" ]] || die "Data directory must be owned by you: $DATA_DIR/$dir"
+    done
     chmod 0700 "$DATA_DIR/home"
 }
 password() {
@@ -17,9 +23,10 @@ password() {
 stop_relay() { systemctl --user stop "$RELAY" 2>/dev/null || true; }
 relay() {
     stop_relay
-    systemd-run --user --unit="$RELAY" --collect --property=Restart=on-failure \
+    systemd-run --user --unit="$RELAY" --collect --property=Restart=on-failure --property=Type=exec \
         "$(command -v socat)" "TCP4-LISTEN:$RDP_PORT,bind=127.0.0.1,reuseaddr,fork" \
-        "EXEC:$(command -v podman) exec -i --user dev $NAME nc 127.0.0.1 3389,nofork"
+        "EXEC:$(command -v podman) exec -i --user dev $NAME nc 127.0.0.1 3389,nofork" 9>&- || return 1
+    if ! systemctl --user is-active --quiet "$RELAY"; then die "RDP relay failed"; fi
 }
 desktop_prepare() {
     network
@@ -35,6 +42,7 @@ desktop_prepare() {
         [[ "$src" != / && "$src" != *:* && "$src" != /run && "$src" != /run/* && "$src" != /proc && "$src" != /proc/* && "$src" != /sys && "$src" != /sys/* && "$src" != /dev && "$src" != /dev/* ]] || die "Unsafe mount: $src"
         mounts+=(-v "$src:$dst:$mode")
     done
+    validate_mode "$EGRESS_MODE"
     stop_relay
     remove "$NAME"
 }
@@ -47,10 +55,14 @@ desktop_start() {
         --userns=keep-id:uid=1000,gid=1000 --user 0:0 \
         --network "$NETWORK" --no-hosts --http-proxy=false \
         --cpus "$CPUS" --memory "$MEMORY" --shm-size "$SHM_SIZE" \
-        --pids-limit 4096 --cap-drop NET_RAW --cap-drop MKNOD \
+        --pids-limit 4096 --cap-drop NET_RAW --cap-drop MKNOD --cap-drop NET_ADMIN --cap-drop SYS_ADMIN --cap-drop SYS_PTRACE \
         --security-opt no-new-privileges --secret "$SECRET,target=rdp-password-hash,mode=0400" \
         "${proxy_env[@]}" "${mounts[@]}" "$IMAGE" >/dev/null
     if ! validate_attachment "$NAME" "$NETWORK" || ! no_default "$NAME"; then
         remove "$NAME"; die "Unsafe desktop network"
+    fi
+    if ! wait_tcp "$NAME" 3389; then
+        podman logs "$NAME" >&2 || true
+        remove "$NAME"; die "XRDP did not become ready"
     fi
 }

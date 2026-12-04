@@ -9,6 +9,8 @@ VPN_IMAGE=localhost/safe-space-amnezia:local
 MOUNTS=() EXTRA_BLOCK_CIDRS=() VPN_ARGS=()
 [[ ! -f config.sh ]] || source config.sh
 DATA_DIR=$(realpath -m -- "$DATA_DIR")
+# Keep lifecycle lock FD out of long-lived container monitor processes.
+podman() { command podman "$@" 9>&-; }
 NAME=safe-space-rdp-desktop
 IMAGE=localhost/safe-space-rdp-desktop:local
 PROXY_IMAGE=localhost/safe-space-egress:local
@@ -32,9 +34,39 @@ PY
 )
 read -r PROXY_IP VPN_IP <<<"$proxy_addresses"
 unset proxy_addresses
-exists() { podman container exists "$1"; }
-running() { [[ $(podman inspect -f '{{.State.Running}}' "$1" 2>/dev/null) == true ]]; }
+# A Podman error (125) is not evidence that a container does not exist.
+exists() {
+    local rc
+    if podman container exists "$1"; then return 0; else rc=$?; fi
+    [[ $rc == 1 ]] || die "Cannot determine whether $1 exists (Podman exit $rc)"
+    return 1
+}
+running() {
+    if ! exists "$1"; then return 1; fi
+    local state
+    state=$(podman inspect -f '{{.State.Running}}' "$1") || die "Cannot inspect $1"
+    [[ $state == true ]]
+}
 remove() { if exists "$1"; then podman rm -f "$1" >/dev/null; fi; }
+lock_lifecycle() {
+    # All checkouts use the same fixed container/network identities.
+    local dir="/run/user/$(id -u)"
+    [[ -d "$dir" && -O "$dir" ]] || die "A host user runtime directory is required"
+    exec 9>"$dir/safe-space-rdp.lock"
+    flock -n 9 || die "Another Safe Space lifecycle operation is running"
+}
+validate_mode() {
+    [[ "$1" == direct || "$1" == vpn || "$1" == offline ]] || die "Use direct, vpn or offline"
+}
+wait_tcp() {
+    local name=$1 port=$2
+    for ((i=0;i<40;i++)); do
+        running "$name" || return 1
+        if podman exec "$name" nc -z -w 1 127.0.0.1 "$port" >/dev/null 2>&1; then return 0; fi
+        sleep .5
+    done
+    return 1
+}
 network() {
     [[ $(podman info --format '{{.Host.NetworkBackend}}') == netavark ]] || die "Netavark required"
     [[ $(podman info --format '{{.Host.Security.Rootless}}') == true ]] || die "Rootless Podman required"
