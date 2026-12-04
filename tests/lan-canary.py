@@ -10,7 +10,7 @@ NAME = "safe-space-rdp-desktop"
 
 
 def podman(*args):
-    return subprocess.check_output(["podman", *args], text=True, timeout=20)
+    return subprocess.check_output(["podman", "--remote=false", *args], text=True, timeout=20)
 
 
 def main():

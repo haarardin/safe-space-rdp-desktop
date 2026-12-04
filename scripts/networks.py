@@ -11,7 +11,7 @@ def run(*args):
     return subprocess.check_output(args, text=True)
 
 def inspect(name):
-    return json.loads(run("podman", "network", "inspect", name))[0]
+    return json.loads(run("podman","--remote=false", "network", "inspect", name))[0]
 
 def validate(n, name, subnet, internal):
     if (n.get("driver") != "bridge" or n.get("internal") is not internal
@@ -33,7 +33,7 @@ def ensure(name, cidr, internal):
     if subnet.prefixlen != 24 or not any(subnet.subnet_of(ipaddress.IPv4Network(s))
             for s in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")):
         raise ValueError("Use a private IPv4 /24")
-    names = run("podman","network","ls","--format","{{.Name}}").splitlines()
+    names = run("podman","--remote=false","network","ls","--format","{{.Name}}").splitlines()
     for other in names:
         n = inspect(other)
         if other == name:
@@ -48,7 +48,7 @@ def ensure(name, cidr, internal):
         if dst not in ("default","0.0.0.0/0") and subnet.overlaps(ipaddress.IPv4Network(dst,strict=False)):
             raise ValueError(f"{name} overlaps host route {dst}")
     if name not in names:
-        cmd = ["podman","network","create","--driver","bridge","--opt","isolate=true",
+        cmd = ["podman","--remote=false","network","create","--driver","bridge","--opt","isolate=true",
                "--label",f"{LABEL}={name}","--subnet",str(subnet)]
         if internal:
             cmd.append("--internal")
