@@ -2,23 +2,54 @@
 
 Rootless Podman workstation: Debian 13 + XFCE + XRDP, Remmina audio input/output, persistent storage, build-time package configuration. The runtime network follows [isolated-agent](https://github.com/haarardin/isolated-agent/blob/main/docs/network-isolation.md): the desktop has only an internal bridge, no default route and no external network attachment. No custom host nftables table, sudo Podman, or host firewall setup.
 
-## Setup
+## Setup (VPN first)
+
+Follow the [complete Debian 13 deployment and acceptance guide](docs/setup.md)
+for host prerequisites, a LAN configuration for 192.168.88.240, importing
+the AmneziaWG profile, audio and storage tests, and troubleshooting.
+
+While PR #1 is open, clone its branch explicitly:
 
 ```bash
 sudo apt update
-sudo apt install make util-linux podman netavark aardvark-dns uidmap slirp4netns passt iproute2 python3 openssl curl remmina remmina-plugin-rdp
-git clone https://github.com/haarardin/safe-space-rdp-desktop.git
+sudo apt install -y git make util-linux podman netavark aardvark-dns uidmap \
+    slirp4netns passt iproute2 python3 openssl curl netcat-openbsd
+git clone --branch feat/debian-rdp-workstation https://github.com/haarardin/safe-space-rdp-desktop.git
 cd safe-space-rdp-desktop
-cp config.example.sh config.sh
+cp -n config.example.sh config.sh
+```
+
+Export a dedicated AmneziaWG profile outside the checkout, then edit
+config.sh (see the guide for the full example):
+
+```bash
+RDP_BIND_ADDRESS=192.168.88.240
+RDP_ALLOWED_CIDRS=("192.168.88.0/24")
+EGRESS_MODE=vpn
+VPN_PROVIDER=amnezia
+VPN_CONFIG="$HOME/.config/safe-space/awg.conf"
+```
+
+Then run on the host (not inside the desktop):
+
+```bash
 make build
+make vpn-build
 make password
 make up
+make vpn-status
 make fingerprint
+make check CHECK_MODE=vpn
 ```
+
+For daily use, `make vpn-off` disables external internet without restarting
+RDP, `make vpn-on` restores VPN-only internet, and `make vpn-status` checks
+connectivity. No direct internet test is required. Keep EGRESS_MODE=vpn for
+VPN-first startup. Default unconfigured startup is offline.
 
 Run as your regular user. Run `make help` to list targets. The Makefile declares the lifecycle explicitly; shared configuration and network/desktop/egress helpers are in scripts/. Mutating targets and live checks use a per-user lifecycle lock (also across checkouts). Rootless Podman and a working user systemd session are required. The desktop image runs XRDP/PAM services as container root (mapped to a subordinate host UID), while dev is mapped to your host UID/GID with keep-id. No privileged mode, NET_ADMIN, host networking, host Podman socket or host audio sockets.
 
-Remmina: RDP, 127.0.0.1:3389, user dev, Xorg, dynamic resolution; Advanced sound local, microphone sys:pulse. Verify the TLS fingerprint before accepting the certificate; it changes on each container start. For remote use, SSH tunnel to host loopback. Drive redirection is disabled; clipboard is enabled.
+Remmina (install remmina and remmina-plugin-rdp on the client): RDP, configured host address (192.168.88.240:3389 in the LAN example; 127.0.0.1:3389 by default), user dev, Xorg, dynamic resolution; Advanced sound local, microphone sys:pulse. Verify the TLS fingerprint before accepting the certificate; it changes on each container start. For remote use, SSH tunnel to host loopback. Drive redirection is disabled; clipboard is enabled.
 
 RDP listens only on container loopback and is **not published from the internal network**. A host user systemd service runs a small IPv4 TCP relay that checks the client's source address against every configured CIDR before starting an unprivileged podman exec + nc to container localhost:3389. It exposes no host socket to the desktop and requires no additional network attachment. The default is host loopback only. TLS and RDP authentication still apply.
 
@@ -45,6 +76,24 @@ make rdp-restart
 ```
 
 This disconnects current RDP clients. Connect Remmina to 192.168.88.240:3389 and verify the TLS fingerprint. Alternatively, keep the default loopback binding and use SSH tunneling. The allowlist affects ingress only; the desktop cannot acquire a LAN route from this setting. A TCP handshake to the host listener may succeed before the userspace relay closes a denied connection; no RDP bytes are forwarded to XRDP for denied sources.
+
+## Command reference
+
+| Make target | Purpose |
+|---|---|
+| `make help` | Show available targets |
+| `make build` | Build desktop and proxy |
+| `make build-desktop`, `make build-egress` | Rebuild one image |
+| `make vpn-build` | Build bundled VPN adapter |
+| `make password` | Set RDP password (desktop must be stopped) |
+| `make up` | Recreate desktop and apply configured egress mode |
+| `make vpn-on`, `make vpn-off`, `make vpn-status` | Host VPN control without recreating desktop |
+| `make rdp-restart` | Reload RDP listener (disconnects active RDP clients) |
+| `make check CHECK_MODE=vpn` | Live smoke tests; use offline/direct for those modes |
+| `make check-vpn` | Interrupt adapter and verify failure/recovery |
+| `make status`, `make fingerprint`, `make shell` | Inspect runtime, TLS certificate or open shell |
+| `make logs SERVICE=safe-space-vpn` | Follow selected container logs |
+| `make down` | Stop runtime; preserve local data |
 
 ## Network modes
 
@@ -90,8 +139,15 @@ EGRESS_MODE=vpn
 VPN_PROVIDER=amnezia
 VPN_CONFIG="$HOME/.config/safe-space/awg.conf"
 VPN_IMAGE=localhost/safe-space-amnezia:local
+```
 
+On the host, after saving config.sh:
+
+```bash
+make build
 make vpn-build
+# Set password once before first startup:
+make password
 # First launch (or recreate) with EGRESS_MODE=vpn:
 make up
 make vpn-status
@@ -164,7 +220,7 @@ gst-launch-1.0 -e pulsesrc ! audioconvert ! audioresample ! wavenc ! filesink lo
 gst-launch-1.0 filesrc location=/tmp/mic.wav ! wavparse ! audioconvert ! pulsesink
 ```
 
-This draft is not yet runtime-validated on Debian/Podman/Remmina or with an actual VPN server. Static CI is not evidence that RDP/audio or network behavior works. The previous draft used rootful Podman and host nftables; if you started it, stop those old rootful containers and verify/remove only its dedicated nftables table/network manually. Rootless does not manage old rootful resources. Existing local data must be backed up and checked for ownership. Never remove unrelated networks or host firewall tables.
+This draft has passed earlier image-build, RDP negotiation and direct-mode smoke checks in CI, but a full graphical Remmina session, real VPN connectivity and complete runtime lifecycle still require local verification. Static CI alone is not evidence that RDP/audio or network behavior works. The previous draft used rootful Podman and host nftables; if you started it, stop those old rootful containers and verify/remove only its dedicated nftables table/network manually. Rootless does not manage old rootful resources. Existing local data must be backed up and checked for ownership. Never remove unrelated networks or host firewall tables.
 
 ### Rootless cleanup failures
 
