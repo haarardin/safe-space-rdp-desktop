@@ -134,3 +134,34 @@ vpn_probe split old
 """)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("generation changed before probe", r.stderr)
+
+    def test_list_driven_effective_modes(self):
+        for requested, vpn, direct, expected in [
+            ("vpn", "", "", "vpn"),
+            ("split", "", "", "vpn"),
+            ("vpn", "8.8.8.8/32", "", "split"),
+            ("vpn", "", "1.1.1.1/32", "split"),
+            ("split", "", "1.1.1.1/32", "split"),
+            ("offline", "8.8.8.8/32", "1.1.1.1/32", "offline"),
+            ("direct", "8.8.8.8/32", "1.1.1.1/32", "direct"),
+        ]:
+            with self.subTest(requested=requested, vpn=vpn, direct=direct):
+                r = self.shell(f"""
+validate_mode() {{ return 0; }}
+VPN_SPLIT_CIDRS=({vpn})
+DIRECT_SPLIT_CIDRS=({direct})
+effective_egress_mode {requested}
+""")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.strip(), expected)
+
+    def test_both_lists_rejected(self):
+        r = self.shell("""
+validate_mode() { return 0; }
+die() { echo "$*" >&2; exit 1; }
+VPN_SPLIT_CIDRS=(8.8.8.8/32)
+DIRECT_SPLIT_CIDRS=(1.1.1.1/32)
+effective_egress_mode vpn
+""")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Fill only one", r.stderr)

@@ -53,19 +53,20 @@ up: ## Recreate desktop, configured egress and local RDP relay
 	lock_lifecycle
 	source scripts/desktop.sh
 	source scripts/egress.sh
+	mode=$$(effective_egress_mode "$$EGRESS_MODE")
 	desktop_prepare
 	trap 'rc=$$?; trap - EXIT; if (( rc != 0 )); then stop_relay; (remove "$$NAME") || true; egress_shutdown || echo "WARNING: rollback incomplete" >&2; fi; exit "$$rc"' EXIT
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
-	egress "$$EGRESS_MODE"
+	egress "$$mode"
 	desktop_start
 	relay || die "RDP relay startup failed"
 	trap - EXIT INT TERM
 	echo "Remmina RDP: $$RDP_BIND_ADDRESS:$$RDP_PORT, user dev"
-	if [[ "$$EGRESS_MODE" == vpn || "$$EGRESS_MODE" == split ]]; then
+	if [[ "$$mode" == vpn || "$$mode" == split ]]; then
 	    generation=$$(vpn_generation) || die "VPN components unavailable"
 	    unlock_lifecycle
-	    vpn_probe "$$EGRESS_MODE" "$$generation"
+	    vpn_probe "$$mode" "$$generation"
 	else
 	    unlock_lifecycle
 	fi
@@ -88,31 +89,33 @@ rdp-restart: ## Reload RDP bind address and CIDR list (disconnects active RDP)
 	running "$$NAME" || die "Run make up first"
 	relay
 
-egress: ## Apply EGRESS_MODE from config.sh without restarting desktop
+egress: ## Apply configured egress and routing lists without restarting desktop
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
 	source scripts/egress.sh
-	egress "$$EGRESS_MODE"
-	if [[ "$$EGRESS_MODE" == vpn || "$$EGRESS_MODE" == split ]]; then
+	mode=$$(effective_egress_mode "$$EGRESS_MODE")
+	egress "$$mode"
+	if [[ "$$mode" == vpn || "$$mode" == split ]]; then
 	    generation=$$(vpn_generation) || die "VPN components unavailable"
 	    unlock_lifecycle
-	    vpn_probe "$$EGRESS_MODE" "$$generation"
+	    vpn_probe "$$mode" "$$generation"
 	fi
 
 egress-direct: ## Switch to filtered direct internet
-egress-vpn: ## Switch to VPN-only egress
-egress-split: ## Route configured CIDRs through VPN and other public IPv4 through direct proxy
+egress-vpn: ## Enable VPN, automatically selecting full or split routing from lists
+egress-split: ## Alias for list-driven VPN (full VPN if both lists empty)
 egress-offline: ## Disable external egress
 
 egress-direct egress-vpn egress-split egress-offline:
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
 	source scripts/egress.sh
-	egress "$(patsubst egress-%,%,$@)"
-	if [[ "$(patsubst egress-%,%,$@)" == split || "$(patsubst egress-%,%,$@)" == vpn ]] && running "$$NAME"; then
+	mode=$$(effective_egress_mode "$(patsubst egress-%,%,$@)")
+	egress "$$mode"
+	if [[ "$$mode" == split || "$$mode" == vpn ]] && running "$$NAME"; then
 	    generation=$$(vpn_generation) || die "VPN components unavailable"
 	    unlock_lifecycle
-	    vpn_probe "$(patsubst egress-%,%,$@)" "$$generation"
+	    vpn_probe "$$mode" "$$generation"
 	fi
 
 vpn-on: ## Enable configured split VPN or full VPN from host; keep desktop/RDP running
@@ -120,9 +123,8 @@ vpn-on: ## Enable configured split VPN or full VPN from host; keep desktop/RDP r
 	lock_lifecycle
 	source scripts/egress.sh
 	running "$$NAME" || die "Run make up first"
-	if [[ "$$EGRESS_MODE" == split ]]; then egress split; else egress vpn; fi
-	mode=vpn
-	if [[ "$$EGRESS_MODE" == split ]]; then mode=split; fi
+	mode=$$(effective_egress_mode vpn)
+	egress "$$mode"
 	generation=$$(vpn_generation) || die "VPN components unavailable"
 	unlock_lifecycle
 	vpn_probe "$$mode" "$$generation"
@@ -158,7 +160,10 @@ fingerprint: ## Print the RDP TLS certificate fingerprint
 check: ## Run live desktop and network smoke tests
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
-	bash tests/smoke.sh "$$RDP_PORT" "$$NETWORK" "$$PROXY_IP" "$${CHECK_MODE:-$$EGRESS_MODE}" "$$TRANSIT" "$$UPLINK" "$$RDP_BIND_ADDRESS" "$${RDP_ALLOWED_CIDRS[@]}"
+	source scripts/egress.sh
+	mode="$$CHECK_MODE"
+	if [[ -z "$$mode" ]]; then mode=$$(effective_egress_mode "$$EGRESS_MODE"); fi
+	bash tests/smoke.sh "$$RDP_PORT" "$$NETWORK" "$$PROXY_IP" "$$mode" "$$TRANSIT" "$$UPLINK" "$$RDP_BIND_ADDRESS" "$${RDP_ALLOWED_CIDRS[@]}"
 
 check-vpn: ## Interrupt VPN and verify no fallback; restart adapter after test
 	source "$(ROOT)/scripts/common.sh"

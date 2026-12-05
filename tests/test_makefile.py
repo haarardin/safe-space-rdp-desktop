@@ -11,7 +11,7 @@ class TestMakeRecipes(unittest.TestCase):
 
     def test_check_expands_shell_variables_not_make_variables(self):
         output = self.dry_run("check")
-        self.assertIn('bash tests/smoke.sh "$RDP_PORT" "$NETWORK" "$PROXY_IP" "${CHECK_MODE:-$EGRESS_MODE}" "$TRANSIT" "$UPLINK" "$RDP_BIND_ADDRESS" "${RDP_ALLOWED_CIDRS[@]}"', output)
+        self.assertIn('bash tests/smoke.sh "$RDP_PORT" "$NETWORK" "$PROXY_IP" "$mode" "$TRANSIT" "$UPLINK" "$RDP_BIND_ADDRESS" "${RDP_ALLOWED_CIDRS[@]}"', output)
 
     def test_relay_failure_cleanup(self):
         output = self.dry_run("up")
@@ -26,7 +26,7 @@ class TestMakeRecipes(unittest.TestCase):
         on = self.dry_run("vpn-on")
         off = self.dry_run("vpn-off")
         self.assertIn('running "$NAME"', on)
-        self.assertIn("egress vpn", on)
+        self.assertIn("effective_egress_mode vpn", on)
         self.assertIn("vpn_probe", on)
         self.assertLess(on.index("unlock_lifecycle"), on.index("vpn_probe"))
         self.assertNotIn("lock_lifecycle", self.dry_run("vpn-status"))
@@ -40,8 +40,9 @@ class TestMakeRecipes(unittest.TestCase):
 
     def test_split_controls(self):
         on = self.dry_run("vpn-on")
-        self.assertIn('if [[ "$EGRESS_MODE" == split ]]; then egress split; else egress vpn; fi', on)
+        self.assertIn('mode=$(effective_egress_mode vpn)', on)
         split = self.dry_run("egress-split")
-        self.assertIn('egress "split"', split)
+        self.assertIn('mode=$(effective_egress_mode "split")', split)
+        self.assertIn('egress "$mode"', split)
         self.assertIn("vpn_probe", split)
         self.assertNotIn("desktop_start", split)

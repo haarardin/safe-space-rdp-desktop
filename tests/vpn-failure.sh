@@ -11,6 +11,7 @@ if grep -Fxq 'MODE=split' <<<"$actual"; then
     podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-egress | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$network" "$transit" "$uplink"
     protected=$(sed -n 's/^VPN_SPLIT_PROBE=//p' <<<"$actual")
     direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
+    [[ -n "$protected" && -n "$direct" ]] || { echo "Configure both split probes before check-vpn" >&2; exit 1; }
     python3 scripts/split-topology.py safe-space-egress "$uplink" "$direct"
     probe(){ python3 scripts/connect-probe.py "$1" "$2" "$3"; }
     probe "$1" "$protected" 200

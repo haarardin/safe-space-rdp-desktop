@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
 # Sourced by the Makefile; not a standalone launcher.
+# Resolve list-driven VPN before changing runtime state.
+effective_egress_mode() {
+    local requested=$1
+    validate_mode "$requested"
+    case "$requested" in
+        direct|offline) printf '%s\n' "$requested"; return ;;
+    esac
+    if (( ${#VPN_SPLIT_CIDRS[@]} && ${#DIRECT_SPLIT_CIDRS[@]} )); then
+        die "Fill only one of VPN_SPLIT_CIDRS or DIRECT_SPLIT_CIDRS"
+    fi
+    if (( ${#VPN_SPLIT_CIDRS[@]} || ${#DIRECT_SPLIT_CIDRS[@]} )); then
+        printf '%s\n' split
+    else
+        printf '%s\n' vpn
+    fi
+}
+
 # Stop traffic before attempting removal. A cleanup error must not prevent
 # attempting to stop the other egress component.
 egress_shutdown() {
@@ -61,7 +78,7 @@ egress() (
         vars+=(-e "SOCKS_UPSTREAM=$VPN_IP:1080" -e "TRANSIT_SUBNET=$TRANSIT_SUBNET")
         if [[ $mode == split ]]; then
             opts+=(--network "$UPLINK")
-            vars+=(-e "VPN_SPLIT_CIDRS=${VPN_SPLIT_CIDRS[*]}" -e "VPN_SPLIT_PROBE=$VPN_SPLIT_PROBE" -e "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE")
+            vars+=(-e "VPN_SPLIT_CIDRS=${VPN_SPLIT_CIDRS[*]}" -e "DIRECT_SPLIT_CIDRS=${DIRECT_SPLIT_CIDRS[*]}" -e "VPN_SPLIT_PROBE=$VPN_SPLIT_PROBE" -e "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE")
         fi
     else
         opts+=(--network "$UPLINK")
@@ -76,7 +93,7 @@ egress() (
         if ! validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || ! no_default "$PROXY"; then die "Bad VPN proxy topology"; fi
     elif [[ $mode == split ]]; then
         validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
-        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "$DIRECT_SPLIT_PROBE"
+        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "${DIRECT_SPLIT_PROBE:-1.1.1.1:443}"
     else
         if ! validate_attachment "$PROXY" "$NETWORK" "$UPLINK"; then die "Bad direct proxy topology"; fi
     fi
@@ -124,7 +141,13 @@ vpn_probe() {
         local protected direct
         protected=$(sed -n 's/^VPN_SPLIT_PROBE=//p' <<<"$actual")
         direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
-        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "$direct"
+        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "${direct:-1.1.1.1:443}"
+        if [[ -z "$protected" && -z "$direct" ]]; then
+            after=$(vpn_generation) || die "VPN stopped during probe"
+            [[ "$before" == "$after" ]] || die "VPN changed during probe"
+            echo "Split topology validated; TCP connectivity not verified (configure both split probes)"
+            return 0
+        fi
         for ((i=0;i<4;i++)); do
             after=$(vpn_generation) || die "VPN stopped during probe"
             [[ "$before" == "$after" ]] || die "VPN changed during probe"
@@ -137,7 +160,7 @@ vpn_probe() {
             fi
             sleep 2
         done
-        die "Split connectivity probe failed; VPN-listed destinations never fall back to direct"
+        die "Split connectivity probe failed; VPN-selected destinations never fall back to direct"
     fi
     grep -Fxq 'MODE=vpn' <<<"$actual" || die "Proxy not in VPN mode"
     validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || die "Proxy is not VPN-only"
@@ -180,8 +203,10 @@ vpn_status() {
         local direct
         direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
         validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
-        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "$direct"
-        if python3 scripts/connect-probe.py "$PROXY_IP" "$direct" 200; then
+        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "${direct:-1.1.1.1:443}"
+        if [[ -z "$direct" ]]; then
+            echo "Split mode degraded: VPN adapter stopped; direct connectivity not tested (no probe)" >&2
+        elif python3 scripts/connect-probe.py "$PROXY_IP" "$direct" 200; then
             echo "Split mode degraded: VPN adapter stopped; direct numeric path available" >&2
         else
             echo "Split mode degraded: VPN adapter stopped; direct probe also failed" >&2

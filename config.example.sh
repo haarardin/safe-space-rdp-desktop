@@ -18,17 +18,25 @@ DATA_DIR=./data
 INTERNAL_SUBNET=10.253.87.0/24
 TRANSIT_SUBNET=10.253.88.0/24
 UPLINK_SUBNET=10.253.89.0/24
-# direct | vpn | split | offline; for VPN-only startup set vpn (or offline).
+# direct | vpn | offline; legacy split is an alias for vpn.
+# VPN automatically selects routing from the two lists below.
 # Host controls: make vpn-on, make vpn-off, make vpn-status.
 EGRESS_MODE=offline
 DNS_IP=1.1.1.1
 EXTRA_BLOCK_CIDRS=()
-# Used only in split mode. Canonical public IPv4 CIDRs; /32 for single IP.
+# VPN routing: fill ONLY ONE list (canonical IPv4 CIDRs, /32 for single IP).
+# VPN_SPLIT_CIDRS: only these go via VPN; other permitted IPs go direct.
 VPN_SPLIT_CIDRS=(
     # "8.8.8.8/32"
     # "8.8.4.0/24"
 )
-# Required in split mode: reachable numeric IP:port inside/outside the list.
+# DIRECT_SPLIT_CIDRS: only these go direct; all other permitted IPs use VPN.
+DIRECT_SPLIT_CIDRS=(
+    # "1.1.1.1/32"
+)
+# Both lists empty = full VPN. Both nonempty = configuration error.
+# Optional pair for connectivity checks, required for split check-vpn.
+# VPN probe must use VPN; direct probe must use direct under selected policy.
 VPN_SPLIT_PROBE=""
 DIRECT_SPLIT_PROBE=""
 # amnezia (experimental bundled adapter) or custom
