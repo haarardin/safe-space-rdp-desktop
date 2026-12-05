@@ -233,8 +233,11 @@ podman run -d --name safe-redis --network safe-space-rdp-internal \
 ```
 
 The startup and smoke checks verify both the disabled network DNS flag
-and actual lack of TCP/UDP DNS responses from the internal gateway.
-A missing default route alone does not establish DNS isolation.
+and actual lack of TCP/UDP DNS responses at the conventional bridge address,
+any explicitly reported gateway, loopback and a public resolver. Gateway-less
+internal networks (including Podman 5.4.2) are supported without adding a
+gateway. The system resolver must also fail to resolve an external hostname.
+A missing gateway or default route alone does not establish DNS isolation.
 
 Peers are in the same trust zone. Do not dual-home arbitrary peers, publish peer services or give them privileged mode, NET_ADMIN or host sockets. Redis example is unauthenticated; protect sensitive data. Any dual-homed or malicious peer can undermine isolation by offering a relay.
 
