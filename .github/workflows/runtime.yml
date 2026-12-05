@@ -40,6 +40,7 @@ jobs:
           printf '\nEGRESS_MODE=direct\n' >> config.sh
           make up
           make check CHECK_MODE=direct
+          python3 scripts/dns-isolation.py safe-space-rdp-desktop safe-space-rdp-internal
           podman exec --user dev safe-space-rdp-desktop touch /home/dev/ci-persistence /workspace/ci-persistence
       - name: Test RDP relay reload with multiple CIDRs
         run: |

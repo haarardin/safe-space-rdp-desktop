@@ -217,3 +217,15 @@ vpn_status() {
     fi
     vpn_probe
 }
+
+# The runtime mode alone cannot distinguish inclusion vs exception policies.
+validate_split_runtime() {
+    local actual
+    actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY") || return 1
+    grep -Fxq 'MODE=split' <<<"$actual" &&
+        grep -Fxq "VPN_SPLIT_CIDRS=${VPN_SPLIT_CIDRS[*]}" <<<"$actual" &&
+        grep -Fxq "DIRECT_SPLIT_CIDRS=${DIRECT_SPLIT_CIDRS[*]}" <<<"$actual" &&
+        grep -Fxq "VPN_SPLIT_PROBE=$VPN_SPLIT_PROBE" <<<"$actual" &&
+        grep -Fxq "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE" <<<"$actual" ||
+        die "Runtime split policy differs from config.sh; apply make vpn-on first"
+}

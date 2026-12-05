@@ -26,6 +26,8 @@ config.sh (see the guide for the full example):
 RDP_BIND_ADDRESS=192.168.88.240
 RDP_ALLOWED_CIDRS=("192.168.88.0/24")
 EGRESS_MODE=vpn
+VPN_SPLIT_CIDRS=()
+DIRECT_SPLIT_CIDRS=()
 VPN_PROVIDER=amnezia
 VPN_CONFIG="$HOME/.config/safe-space/awg.conf"
 ```
@@ -39,12 +41,12 @@ make password
 make up
 make vpn-status
 make fingerprint
-make check CHECK_MODE=vpn
+make check
 ```
 
 For daily use, `make vpn-off` disables external internet without restarting
-RDP, `make vpn-on` restores VPN-only internet, and `make vpn-status` checks
-connectivity. No direct internet test is required. Keep EGRESS_MODE=vpn for
+RDP, `make vpn-on` applies the configured full or split VPN policy, and `make vpn-status` checks
+connectivity. No direct internet test is required. Keep EGRESS_MODE=vpn (both lists empty for full VPN) for
 VPN-first startup. Default unconfigured startup is offline.
 
 Run as your regular user. Run `make help` to list targets. The Makefile declares the lifecycle explicitly; shared configuration and network/desktop/egress helpers are in scripts/. Mutating targets and live checks use a per-user lifecycle lock (also across checkouts). Rootless Podman and a working user systemd session are required. The desktop image runs XRDP/PAM services as container root (mapped to a subordinate host UID), while dev is mapped to your host UID/GID with keep-id. No privileged mode, NET_ADMIN, host networking, host Podman socket or host audio sockets.
@@ -89,13 +91,15 @@ This disconnects current RDP clients. Connect Remmina to 192.168.88.240:3389 and
 | `make up` | Recreate desktop and apply configured egress mode |
 | `make vpn-on`, `make vpn-off`, `make vpn-status` | Host VPN control without recreating desktop |
 | `make rdp-restart` | Reload RDP listener (disconnects active RDP clients) |
-| `make check CHECK_MODE=vpn` | Live smoke tests; use offline/direct for those modes |
+| `make check` | Live smoke tests; use offline/direct for those modes |
 | `make check-vpn` | Interrupt adapter and verify failure/recovery |
 | `make status`, `make fingerprint`, `make shell` | Inspect runtime, TLS certificate or open shell |
 | `make logs SERVICE=safe-space-vpn` | Follow selected container logs |
 | `make down` | Stop runtime; preserve local data |
 
 ## Network modes
+
+Use [list-driven VPN routing](#list-driven-vpn-routing) to choose between full VPN, VPN inclusion and direct exceptions. `vpn` in the diagram below means full VPN.
 
 ```text
 direct:
@@ -109,11 +113,16 @@ vpn:
                                       |
                             VPN SOCKS5 adapter -> uplink -> VPN server
 
+split (either list populated):
+  desktop/peers [internal only] -> filtered HTTP CONNECT proxy
+                                  |-> direct uplink (direct-selected IPs)
+                                  |-> transit -> VPN SOCKS5 (VPN-selected IPs)
+
 offline:
   desktop/peers [internal only]; no egress proxy or VPN
 ```
 
-The desktop always joins only safe-space-rdp-internal. No ports are published by containers. A dedicated transit network is internal and never joined by the desktop. In direct mode the gateway alone has the uplink; in VPN mode the gateway has only the two internal networks, while the VPN adapter alone has the uplink. The gateway binds its listener only to its desktop-side IPv4 address. The VPN adapter must bind SOCKS5 to its transit address only. All bridges are created with isolate=true; the launcher validates driver, internal flag, IPv6 disabled, exact private /24, labels and overlap. Never silently reuse an old unrestricted bridge.
+The desktop always joins only safe-space-rdp-internal. No ports are published by containers. A dedicated transit network is internal and never joined by the desktop. In direct mode the gateway alone has the uplink; in full VPN mode the gateway has only the two internal networks, while the VPN adapter alone has the uplink. Either split policy adds an uplink to the trusted gateway; the desktop remains internal-only. The gateway binds its listener only to its desktop-side IPv4 address. The VPN adapter must bind SOCKS5 to its transit address only. All bridges are created with isolate=true; the launcher validates driver, internal flag, IPv6 disabled, exact private /24, labels and overlap. Never silently reuse an old unrestricted bridge.
 
 ```bash
 make egress-offline
@@ -121,9 +130,9 @@ make egress-direct
 make egress-vpn
 ```
 
-Switching replaces only the egress containers, not the desktop or RDP session. Existing external connections break when switching. The secure default is offline; select direct explicitly only when intended. The selected EGRESS_MODE in config.sh is used on the next `make up` (or `make egress`). Set it to vpn to retain VPN-only startup; a failed VPN start never falls back to direct. No automatic container restart is configured.
+Switching replaces only the egress containers, not the desktop or RDP session. Existing external connections break when switching. The secure default is offline; select direct explicitly only when intended. The selected EGRESS_MODE in config.sh is used on the next `make up` (or `make egress`). Set it to vpn and clear both lists to retain full VPN startup; VPN-routed destinations never fall back to direct. No automatic container restart is configured.
 
-The Go proxy implements HTTP forwarding and CONNECT for public IPv4 TCP. It denies special-use IPv4, private LAN, CGNAT, link-local and host route destinations; all IPv6 is denied. It resolves DNS over TCP using a public numeric resolver and rejects any mixed public/private A answer, then dials only the validated numeric IP. In VPN mode both DNS and application connections use the same SOCKS5 transport; no direct dial fallback is implemented. No HTTP proxy environment is inherited by the egress containers. GUI Firefox policy, PAM environment and shell proxy variables are configured; NO_PROXY includes common local peer names. For other native peer tools explicitly bypass the proxy. This is intentionally proxy-only egress: arbitrary UDP, QUIC, raw SIP/RTP/STUN/TURN UDP, ICMP and non-proxy-aware applications cannot reach the internet. Native TCP/UDP between trusted internal peers is still possible. A separate routed VPN mode for general IP/UDP traffic is not implemented.
+The Go proxy implements HTTP forwarding and CONNECT for public IPv4 TCP. It denies special-use IPv4, private LAN, CGNAT, link-local and host route destinations; all IPv6 is denied. It resolves DNS over TCP using a public numeric resolver and rejects any mixed public/private A answer, then dials only the validated numeric IP. In full VPN mode both DNS and application connections use SOCKS5. In split mode both are classified by destination IPv4 under the chosen list; no fallback between dialers is implemented. No HTTP proxy environment is inherited by the egress containers. GUI Firefox policy, PAM environment and shell proxy variables are configured; NO_PROXY includes the internal subnet and configured peer aliases; explicitly bypass the proxy for native peer tools as needed. This is intentionally proxy-only egress: arbitrary UDP, QUIC, raw SIP/RTP/STUN/TURN UDP, ICMP and non-proxy-aware applications cannot reach the internet. Native TCP/UDP between trusted internal peers is still possible. A separate routed VPN mode for general IP/UDP traffic is not implemented.
 
 The host routes are snapshotted for the destination denylist when egress starts. Re-run the same egress mode after routing changes, or go offline before changing routes. Wide VPN split-default routes can intentionally deny internet; choose an appropriate configuration. EXTRA_BLOCK_CIDRS can include router WAN addresses and other site-specific destinations. Proxy protection is not a guarantee against public relays, malicious trusted peers or kernel/runtime vulnerabilities. Podman/Netavark may use its own firewall internally; this project does not install or rely on a separately maintained host nftables ruleset. A compromised gateway or VPN adapter is in the trust boundary.
 
@@ -151,7 +160,7 @@ make password
 # First launch (or recreate) with EGRESS_MODE=vpn:
 make up
 make vpn-status
-make check CHECK_MODE=vpn
+make check
 make check-vpn
 ```
 
@@ -160,21 +169,72 @@ With the desktop running, control VPN from the Debian host (including via SSH), 
 ```bash
 make vpn-off              # remove proxy and VPN; external internet unavailable
 make check CHECK_MODE=offline
-make vpn-on               # recreate VPN-only egress and verify HTTPS
-make vpn-status           # report actual mode; probe HTTPS in VPN mode
-make check CHECK_MODE=vpn
+make vpn-on               # apply list-driven VPN; verify configured probes
+make vpn-status           # report actual mode and connectivity check
+make check
 ```
 
-These targets do not recreate the desktop, alter its mounts, or restart the RDP relay. Active external connections can break. VPN-off deliberately means offline, not direct internet. Direct internet requires the separate explicit `make egress-direct` command. The switches are runtime-only: `make up` and `make egress` still use EGRESS_MODE in config.sh, so keep EGRESS_MODE=vpn with both split lists empty (or offline) to prevent accidental direct startup. The status/enable probe validates topology and an HTTPS request, not the expected public exit IP; compare that separately against your VPN provider. An unsuccessful probe returns nonzero and never switches to direct mode. VPN startup via make up also probes HTTPS after starting RDP; a failed probe leaves the desktop available for diagnostics. Connectivity probes release the lifecycle lock so make vpn-off can run while a probe is outstanding; a replaced/stopped generation invalidates probe success. Network setup failures roll back partial egress containers. Shutdown attempts both components even if Podman cleanup fails, reports failure rather than claiming success, and does not require network preflight. Existing config.sh files retain their explicit mode.
+These targets do not recreate the desktop, alter its mounts, or restart the RDP relay. Active external connections can break. VPN-off deliberately means offline, not direct internet. Direct internet requires the separate explicit `make egress-direct` command. The switches are runtime-only: `make up` and `make egress` still use EGRESS_MODE in config.sh, so keep EGRESS_MODE=vpn with both split lists empty (or offline) to prevent accidental direct startup. Full VPN status validates topology and HTTPS; split status validates topology and configured numeric TCP probes, or reports that connectivity is unverified when probes are absent. Neither attests the public exit IP. An unsuccessful probe returns nonzero and never switches to direct mode. VPN startup via make up also probes connectivity as configured after starting RDP; a failed probe leaves the desktop available for diagnostics. Connectivity probes release the lifecycle lock so make vpn-off can run while a probe is outstanding; a replaced/stopped generation invalidates probe success. Network setup failures roll back partial egress containers. Shutdown attempts both components even if Podman cleanup fails, reports failure rather than claiming success, and does not require network preflight. Existing config.sh files retain their explicit mode.
 
 For another VPN implementation set VPN_PROVIDER=custom, VPN_IMAGE to your locally built/reviewed image, and VPN_ARGS to its command args. Tokens @TRANSIT_IP@ and @CONFIG@ are replaced with the adapter transit address and mounted secret path (/etc/safe-space/vpn-config). Custom images must pre-create this empty regular file in a root-owned directory at build time (mode 0400, owner 65532:65532); the real secret is mounted only at runtime. The absolute target avoids runc failures when /run/secrets is read-only. Rebuild the bundled adapter with make vpn-build after updating. The image must run as UID/GID 65532 without capabilities/devices, provide unauthenticated SOCKS5 TCP CONNECT by numeric IPv4 at @TRANSIT_IP@:1080, and never dial forwarded traffic outside its tunnel. Its own endpoint connection is necessarily on the uplink. Other VPN clients requiring TUN or NET_ADMIN are not currently supported by this restricted adapter contract. Changing providers does not require desktop rebuild. No arbitrary Podman options or host sockets are exposed.
 
 ## Trusted peers
 
+
+### One-time migration: internal DNS isolation
+
+Earlier versions enabled Aardvark DNS on internal networks. Runtime CI
+observed external hostname resolution from an isolated desktop, so the
+internal and transit bridges now explicitly disable DNS. Desktop DNS is
+pinned to loopback; all external name resolution is performed by the
+filtering proxy. Internal services remain reachable by IP; automatic
+Podman name discovery on these bridges is intentionally disabled.
+
+For an existing deployment, save your work and disconnect RDP. Stop/remove
+or detach any **additional project peers** from the two old networks first
+(check their persistent storage and inspect attachments). Then run as the
+regular Podman user:
+
 ```bash
-podman run -d --name safe-redis --network safe-space-rdp-internal --cap-drop NET_RAW --security-opt no-new-privileges docker.io/library/redis:7-alpine
-# Desktop: redis-cli -h safe-redis ping
+git pull --ff-only
+make down
+podman network inspect safe-space-rdp-internal safe-space-rdp-transit
+# If present, owned by this project, and unused:
+podman network rm safe-space-rdp-internal
+podman network rm safe-space-rdp-transit
+make build
+make up
 ```
+
+Skip removal of a network if it does not exist. Do not use --force, prune,
+system reset or delete unrelated networks. The launcher refuses old
+DNS-enabled bridges rather than silently accepting them. The uplink
+network and persisted files/secrets do not need removal. The VPN image
+does not need rebuilding for this change. New deployments skip migration.
+
+Use a free fixed address on your configured INTERNAL_SUBNET for a trusted
+peer, e.g. 10.253.87.20. Optionally add an explicit alias in config.sh:
+
+```bash
+PEER_HOSTS=("redis=10.253.87.20")
+```
+
+Aliases are installed at desktop creation; changing them requires make up.
+Do not reuse the bridge gateway, proxy address, network or broadcast
+address. The peer must actually be assigned the same IP. Use the actual IP
+for clients that do not use the system hosts file.
+
+```bash
+podman run -d --name safe-redis --network safe-space-rdp-internal \
+    --ip 10.253.87.20 --cap-drop NET_RAW --security-opt no-new-privileges \
+    docker.io/library/redis:7-alpine
+# Desktop: redis-cli -h 10.253.87.20 ping
+# Or redis-cli -h redis ping with PEER_HOSTS applied.
+```
+
+The startup and smoke checks verify both the disabled network DNS flag
+and actual lack of TCP/UDP DNS responses from the internal gateway.
+A missing default route alone does not establish DNS isolation.
 
 Peers are in the same trust zone. Do not dual-home arbitrary peers, publish peer services or give them privileged mode, NET_ADMIN or host sockets. Redis example is unauthenticated; protect sensitive data. Any dual-homed or malicious peer can undermine isolation by offering a relay.
 
@@ -209,7 +269,7 @@ make logs SERVICE=safe-space-egress
 make logs SERVICE=safe-space-vpn
 ```
 
-Check expects the configured EGRESS_MODE, or explicitly pass CHECK_MODE=direct, CHECK_MODE=vpn or CHECK_MODE=offline after switching. A missing/crashed proxy is a failure in online modes, not an offline success. It checks the configured RDP listener (TLS negotiation from an allowed local source, or explicit local rejection when only remote sources are allowed), direct egress, external DNS denial, proxy HTTP/CONNECT denial, peer DNS/HTTP, RDP peer isolation and an actual listening host HTTP service. The host canary binds a temporary listener to the host IPv4 selected for internet routing and closes it after testing. No user data is served. If a valid non-loopback host address cannot be determined, the check fails rather than claiming isolation. Test offline as well. For VPN, compare exit IP before/after, then run make check-vpn to interrupt the VPN and verify both DNS-name and literal-IP egress fail. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
+Check expects the effective configured EGRESS_MODE and split lists; explicitly pass CHECK_MODE=direct, CHECK_MODE=vpn (full), CHECK_MODE=split or CHECK_MODE=offline after switching. Split checks reject stale runtime lists. A missing/crashed proxy is a failure in online modes, not an offline success. It checks the configured RDP listener (TLS negotiation from an allowed local source, or explicit local rejection when only remote sources are allowed), direct egress, external DNS denial, proxy HTTP/CONNECT denial, internal peer IP/HTTP, RDP peer isolation and an actual listening host HTTP service. The host canary binds a temporary listener to the host IPv4 selected for internet routing and closes it after testing. No user data is served. If a valid non-loopback host address cannot be determined, the check fails rather than claiming isolation. Test offline as well. For full VPN, compare exit IP, then run make check-vpn to interrupt VPN and verify domain/numeric egress fail. In split mode configure both probes and verify VPN destinations fail while direct numeric destinations remain reachable. The test restarts the adapter afterward. Also test actual LAN/VPN listeners, DNS and IPv6, internal network membership, persistence and RDP microphone in your environment.
 
 From RDP terminal:
 ```bash
@@ -220,7 +280,7 @@ gst-launch-1.0 -e pulsesrc ! audioconvert ! audioresample ! wavenc ! filesink lo
 gst-launch-1.0 filesrc location=/tmp/mic.wav ! wavparse ! audioconvert ! pulsesink
 ```
 
-This draft has passed earlier image-build, RDP negotiation and direct-mode smoke checks in CI, but a full graphical Remmina session, real VPN connectivity and complete runtime lifecycle still require local verification. Static CI alone is not evidence that RDP/audio or network behavior works. The previous draft used rootful Podman and host nftables; if you started it, stop those old rootful containers and verify/remove only its dedicated nftables table/network manually. Rootless does not manage old rootful resources. Existing local data must be backed up and checked for ownership. Never remove unrelated networks or host firewall tables.
+Earlier CI passed image builds and RDP negotiation; subsequent CI observed unexpected external DNS resolution on the internal network, prompting the DNS isolation migration above. A full graphical Remmina session, real VPN connectivity and complete runtime lifecycle still require local verification. Static CI alone is not evidence that RDP/audio or network behavior works. The previous draft used rootful Podman and host nftables; if you started it, stop those old rootful containers and verify/remove only its dedicated nftables table/network manually. Rootless does not manage old rootful resources. Existing local data must be backed up and checked for ownership. Never remove unrelated networks or host firewall tables.
 
 ### Rootless cleanup failures
 
@@ -277,7 +337,7 @@ The two probe endpoints are optional as a pair; if omitted in split mode,
 startup validates topology but does not claim both routes are reachable.
 Configure a reachable numeric IP:port in each route for full acceptance
 tests and `make check-vpn`. Clear or change stale probe settings when
-changing lists. Invalid, noncanonical, IPv6 and /0 CIDRs are rejected.
+changing lists. Invalid, noncanonical, IPv6 and /0 CIDRs and mismatched probes are rejected before switching. Blocked destinations also fail proxy startup.
 LAN/host/reserved IP blocks override both lists. A hostname with multiple
 permitted IPv4 answers prefers a VPN-routed answer; mixed public/private
 answers are denied. DNS follows the same IP routing policy for DNS_IP.

@@ -47,6 +47,8 @@ runtime directory or switch to sudo Podman to work around that failure.
 
 ## 2. Checkout
 
+Existing deployments upgrading from DNS-enabled internal networks must perform the [one-time DNS migration](#one-time-migration-internal-dns-isolation) before startup.
+
 While PR #1 is not merged, checkout the development branch explicitly:
 
 ```bash
@@ -109,6 +111,10 @@ TRANSIT_SUBNET=10.253.88.0/24
 UPLINK_SUBNET=10.253.89.0/24
 
 EGRESS_MODE=vpn
+VPN_SPLIT_CIDRS=()
+DIRECT_SPLIT_CIDRS=()
+VPN_SPLIT_PROBE=""
+DIRECT_SPLIT_PROBE=""
 DNS_IP=1.1.1.1
 EXTRA_BLOCK_CIDRS=()
 
@@ -117,6 +123,7 @@ VPN_CONFIG="$HOME/.config/safe-space/awg.conf"
 VPN_IMAGE=localhost/safe-space-amnezia:local
 VPN_ARGS=()
 
+PEER_HOSTS=()
 MOUNTS=()
 ```
 
@@ -138,6 +145,8 @@ bash -n config.sh
 ```
 
 ## 5. Build and start the full VPN scheme
+
+This main walkthrough assumes both split lists are empty. To choose another policy, see [List-driven VPN routing](#list-driven-vpn-routing).
 
 Optionally add packages to packages/extra.txt before building. Run:
 
@@ -199,13 +208,13 @@ login or audio redirection works.
 From the host, with the desktop running:
 
 ```bash
-make check CHECK_MODE=vpn
+make check
 podman --remote=false exec --user dev safe-space-rdp-desktop \
     curl --noproxy '' -x http://10.253.87.10:3128 -fsS --max-time 35 https://api.ipify.org
 echo
 ```
 
-The IP should match the known VPN exit IP. The proxy address above assumes
+In full VPN mode the IP should match the known VPN exit IP. In split mode the IP-check service uses whichever route its own IP matches; test both routes separately. The proxy address above assumes
 the example INTERNAL_SUBNET; use index 10 of your configured subnet if
 different. This public IP lookup contacts a third-party service. Compare
 with your expected VPN exit without enabling direct mode in the desktop.
@@ -215,7 +224,7 @@ DNS denial, LAN denial, proxy policy and internal peers. For a real router
 service reachable from the host, optionally run:
 
 ```bash
-LAN_TEST_URL=http://192.168.88.1 make check CHECK_MODE=vpn
+LAN_TEST_URL=http://192.168.88.1 make check
 ```
 
 Use the actual reachable HTTP(S) URL. If the router has no listening web
@@ -233,7 +242,7 @@ podman --remote=false exec safe-space-rdp-desktop ip -4 route show default
 
 Expected desktop = internal only; proxy = internal + transit; adapter =
 transit + uplink. Both desktop and proxy must lack IPv4 and IPv6 default
-routes in VPN mode. Use these additional commands:
+routes in full VPN mode. A split-mode proxy additionally has the direct uplink; only the desktop must always lack a default route. Use these additional commands:
 
 ```bash
 podman --remote=false exec safe-space-rdp-desktop ip -6 route show default
@@ -268,17 +277,16 @@ make check CHECK_MODE=offline
 
 make vpn-on
 make vpn-status
-make check CHECK_MODE=vpn
+make check
 
 after=$(podman --remote=false inspect -f '{{.Id}} {{.State.StartedAt}}' safe-space-rdp-desktop)
 test "$before" = "$after" && echo "PASS: desktop was not restarted"
 ```
 
-Verify web access fails while offline and returns through the expected VPN
-exit afterward. RDP and internal peer services should remain available.
+Verify web access fails while offline and returns via the configured full or split policy afterward. RDP and internal peer services should remain available.
 The off command stops/removes proxy and VPN rather than falling back to
 direct internet. VPN state is runtime-only; make up/egress reapplies
-EGRESS_MODE. If a mutating command holds the lifecycle lock, retry once it
+EGRESS_MODE and both split lists. If a mutating command holds the lifecycle lock, retry once it
 finishes; connectivity probes do not hold that lock. Never use make up as a
 VPN toggle because it recreates the desktop.
 
@@ -298,9 +306,7 @@ Save any work that depends on internet access and keep the RDP session open.
 make check-vpn
 ```
 
-The test stops the adapter, requires explicit HTTP CONNECT 502 responses
-for domain and numeric-IP requests, restarts the adapter and checks
-recovery. RDP should remain connected. If recovery fails, inspect the logs
+In full VPN mode the test stops the adapter, requires HTTP CONNECT 502 for domain and numeric-IP requests, and checks recovery. In split mode configure both numeric probes; the test requires 502 for the VPN-routed probe and 200 for the direct probe, then checks recovery. RDP should remain connected. If recovery fails, inspect the logs
 and use make vpn-on to rebuild egress or make vpn-off to stay offline.
 This test deliberately interrupts network connections.
 
@@ -343,13 +349,14 @@ MOUNTS=(
 Changes to mounts require make up. Verify that writes to /mnt/project work,
 and writes to /mnt/reference fail. Use disposable files.
 
-An optional unauthenticated Redis test peer, attached only to the internal
-network, can be started on the host:
+Internal DNS is deliberately disabled. Use a fixed IP, optionally with a trusted static alias (see migration below).
+
+An optional unauthenticated Redis test peer, attached only to the internal network:
 
 ```bash
 podman --remote=false run -d --name safe-redis --network safe-space-rdp-internal \
-    --cap-drop NET_RAW --security-opt no-new-privileges docker.io/library/redis:7-alpine
-# From the desktop: redis-cli -h safe-redis ping (expect PONG)
+    --ip 10.253.87.20 --cap-drop NET_RAW --security-opt no-new-privileges docker.io/library/redis:7-alpine
+# From the desktop: redis-cli -h 10.253.87.20 ping (expect PONG)
 # Remove from host after test:
 podman --remote=false rm -f safe-redis
 ```
@@ -392,6 +399,62 @@ raw SIP/RTP/STUN/TURN UDP or general IP routing. See the README for the
 trust boundary and custom VPN adapter contract.
 
 
+
+### One-time migration: internal DNS isolation
+
+Earlier versions enabled Aardvark DNS on internal networks. Runtime CI
+observed external hostname resolution from an isolated desktop, so the
+internal and transit bridges now explicitly disable DNS. Desktop DNS is
+pinned to loopback; all external name resolution is performed by the
+filtering proxy. Internal services remain reachable by IP; automatic
+Podman name discovery on these bridges is intentionally disabled.
+
+For an existing deployment, save your work and disconnect RDP. Stop/remove
+or detach any **additional project peers** from the two old networks first
+(check their persistent storage and inspect attachments). Then run as the
+regular Podman user:
+
+```bash
+git pull --ff-only
+make down
+podman network inspect safe-space-rdp-internal safe-space-rdp-transit
+# If present, owned by this project, and unused:
+podman network rm safe-space-rdp-internal
+podman network rm safe-space-rdp-transit
+make build
+make up
+```
+
+Skip removal of a network if it does not exist. Do not use --force, prune,
+system reset or delete unrelated networks. The launcher refuses old
+DNS-enabled bridges rather than silently accepting them. The uplink
+network and persisted files/secrets do not need removal. The VPN image
+does not need rebuilding for this change. New deployments skip migration.
+
+Use a free fixed address on your configured INTERNAL_SUBNET for a trusted
+peer, e.g. 10.253.87.20. Optionally add an explicit alias in config.sh:
+
+```bash
+PEER_HOSTS=("redis=10.253.87.20")
+```
+
+Aliases are installed at desktop creation; changing them requires make up.
+Do not reuse the bridge gateway, proxy address, network or broadcast
+address. The peer must actually be assigned the same IP. Use the actual IP
+for clients that do not use the system hosts file.
+
+```bash
+podman run -d --name safe-redis --network safe-space-rdp-internal \
+    --ip 10.253.87.20 --cap-drop NET_RAW --security-opt no-new-privileges \
+    docker.io/library/redis:7-alpine
+# Desktop: redis-cli -h 10.253.87.20 ping
+# Or redis-cli -h redis ping with PEER_HOSTS applied.
+```
+
+The startup and smoke checks verify both the disabled network DNS flag
+and actual lack of TCP/UDP DNS responses from the internal gateway.
+A missing default route alone does not establish DNS isolation.
+
 ## List-driven VPN routing
 
 Use `EGRESS_MODE=vpn`. The two mutually exclusive IPv4 CIDR lists determine
@@ -431,7 +494,7 @@ The two probe endpoints are optional as a pair; if omitted in split mode,
 startup validates topology but does not claim both routes are reachable.
 Configure a reachable numeric IP:port in each route for full acceptance
 tests and `make check-vpn`. Clear or change stale probe settings when
-changing lists. Invalid, noncanonical, IPv6 and /0 CIDRs are rejected.
+changing lists. Invalid, noncanonical, IPv6 and /0 CIDRs and mismatched probes are rejected before switching. Blocked destinations also fail proxy startup.
 LAN/host/reserved IP blocks override both lists. A hostname with multiple
 permitted IPv4 answers prefers a VPN-routed answer; mixed public/private
 answers are denied. DNS follows the same IP routing policy for DNS_IP.

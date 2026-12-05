@@ -6,7 +6,10 @@ import sys
 def validate(vpn, direct, vpn_probe, direct_probe):
     if bool(vpn) == bool(direct):
         raise ValueError("Exactly one split CIDR list must be nonempty")
-    prefixes = [ipaddress.IPv4Network(s, strict=True) for s in (vpn or direct).split()]
+    tokens = (vpn or direct).split()
+    if any("/" not in s or not s.rsplit("/", 1)[1].isascii() or not s.rsplit("/", 1)[1].isdecimal() or str(int(s.rsplit("/", 1)[1])) != s.rsplit("/", 1)[1] for s in tokens):
+        raise ValueError("Use IPv4/prefix-length CIDR notation")
+    prefixes = [ipaddress.IPv4Network(s, strict=True) for s in tokens]
     if not prefixes or any(n.prefixlen == 0 for n in prefixes):
         raise ValueError("Use nonempty canonical IPv4 CIDRs; /0 is not a split rule")
     if bool(vpn_probe) != bool(direct_probe):

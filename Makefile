@@ -163,6 +163,7 @@ check: ## Run live desktop and network smoke tests
 	source scripts/egress.sh
 	mode="$$CHECK_MODE"
 	if [[ -z "$$mode" ]]; then mode=$$(effective_egress_mode "$$EGRESS_MODE"); fi
+	if [[ "$$mode" == split ]]; then validate_split_runtime; fi
 	bash tests/smoke.sh "$$RDP_PORT" "$$NETWORK" "$$PROXY_IP" "$$mode" "$$TRANSIT" "$$UPLINK" "$$RDP_BIND_ADDRESS" "$${RDP_ALLOWED_CIDRS[@]}"
 
 check-vpn: ## Interrupt VPN and verify no fallback; restart adapter after test

@@ -165,3 +165,16 @@ effective_egress_mode vpn
 """)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Fill only one", r.stderr)
+
+    def test_split_runtime_rejects_stale_policy(self):
+        r = self.shell("""
+PROXY=proxy
+VPN_SPLIT_CIDRS=()
+DIRECT_SPLIT_CIDRS=(1.1.1.1/32)
+VPN_SPLIT_PROBE= DIRECT_SPLIT_PROBE=
+podman() { printf '%s\\n' MODE=split VPN_SPLIT_CIDRS=8.8.8.8/32 DIRECT_SPLIT_CIDRS= VPN_SPLIT_PROBE= DIRECT_SPLIT_PROBE=; }
+die() { echo "$*" >&2; exit 1; }
+validate_split_runtime
+""")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Runtime split policy differs", r.stderr)
