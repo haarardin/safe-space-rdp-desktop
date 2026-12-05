@@ -1,0 +1,10 @@
+# Only immutable desktop build inputs; never send local data or VPN profiles.
+**
+!Containerfile
+!packages
+!packages/base.txt
+!packages/extra.txt
+!container
+!container/entrypoint.sh
+!container/startwm.sh
+!container/desktop-session.sh

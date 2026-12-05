@@ -1,0 +1,10 @@
+/config.sh
+/data/
+/vpn.conf
+/*.vpn
+/.state/
+**/__pycache__/
+# Local VPN profiles/keys must never be committed.
+.config/
+*.vpn
+*.conf

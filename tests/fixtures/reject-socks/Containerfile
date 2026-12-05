@@ -1,0 +1,7 @@
+# Test fixture only: never establishes an outbound connection.
+FROM localhost/safe-space-rdp-desktop:local
+COPY reject.py /usr/local/bin/reject-socks.py
+USER 0:0
+RUN install -d -m 0755 /etc/safe-space && install -o 65532 -g 65532 -m 0400 /dev/null /etc/safe-space/vpn-config
+HEALTHCHECK NONE
+ENTRYPOINT ["python3", "-B", "/usr/local/bin/reject-socks.py"]

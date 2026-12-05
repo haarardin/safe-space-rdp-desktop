@@ -1,0 +1,13 @@
+name: Static checks
+on: [push, pull_request]
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - run: make test
+      - run: make help && make -n up rdp-restart egress-direct egress-vpn egress-split egress-offline down check check-vpn

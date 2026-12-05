@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# Sourced by the Makefile; not a standalone launcher.
+# Resolve list-driven VPN before changing runtime state.
+effective_egress_mode() {
+    local requested=$1
+    validate_mode "$requested"
+    case "$requested" in
+        direct|offline) printf '%s\n' "$requested"; return ;;
+    esac
+    if (( ${#VPN_SPLIT_CIDRS[@]} && ${#DIRECT_SPLIT_CIDRS[@]} )); then
+        die "Fill only one of VPN_SPLIT_CIDRS or DIRECT_SPLIT_CIDRS"
+    fi
+    if (( ${#VPN_SPLIT_CIDRS[@]} || ${#DIRECT_SPLIT_CIDRS[@]} )); then
+        python3 scripts/split-config.py "${VPN_SPLIT_CIDRS[*]}" "${DIRECT_SPLIT_CIDRS[*]}" "${VPN_SPLIT_PROBE:-}" "${DIRECT_SPLIT_PROBE:-}" || return 1
+        printf '%s\n' split
+    else
+        printf '%s\n' vpn
+    fi
+}
+
+# Stop traffic before attempting removal. A cleanup error must not prevent
+# attempting to stop the other egress component.
+egress_shutdown() {
+    local failed=0
+    (quiesce_remove "$PROXY") || failed=1
+    (quiesce_remove "$VPN") || failed=1
+    return "$failed"
+}
+
+egress() (
+    local mode=$1 blocked
+    validate_mode "$mode"
+    # Remove old route first. A failed switch never restores direct egress.
+    egress_shutdown || die "Egress cleanup failed; inspect container state before proceeding"
+    [[ $mode != offline ]] || { echo "Offline: no egress gateway"; return; }
+    # Roll back partially created containers on failure or interruption.
+    trap 'rc=$?; trap - EXIT; if (( rc != 0 )); then egress_shutdown || echo "WARNING: rollback incomplete" >&2; fi; exit "$rc"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    network
+    if running "$NAME"; then
+        validate_attachment "$NAME" "$NETWORK" || die "Desktop network differs; run make up"
+        no_default "$NAME" || die "Unsafe desktop default route"
+        local actual
+        actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME")
+        grep -Fxq "SAFE_PROXY_IP=$PROXY_IP" <<<"$actual" || die "Desktop proxy IP changed; run make up"
+    fi
+    podman image exists "$PROXY_IMAGE" || die "Run make build first"
+    if [[ $mode == direct || $mode == split ]]; then
+        python3 scripts/networks.py ensure "$UPLINK" "$UPLINK_SUBNET" outbound
+    fi
+    blocked=$(python3 scripts/networks.py blocks "${EXTRA_BLOCK_CIDRS[@]}")
+    local opts=(--network "$NETWORK:ip=$PROXY_IP")
+    local vars=(-e "MODE=$mode" -e "LISTEN=$PROXY_IP:3128" -e "CLIENT_SUBNET=$INTERNAL_SUBNET"
+                -e "BLOCK_CIDRS=$blocked" -e "DNS_IP=$DNS_IP")
+    if [[ $mode == vpn || $mode == split ]]; then
+        python3 scripts/networks.py ensure "$TRANSIT" "$TRANSIT_SUBNET" internal
+        # Never share the direct proxy uplink with the VPN adapter.
+        python3 scripts/networks.py ensure "$VPN_UPLINK" "$VPN_UPLINK_SUBNET" outbound
+        [[ -s "$VPN_CONFIG" ]] || die "Missing VPN_CONFIG"
+        podman image exists "$VPN_IMAGE" || die "Build provider: make vpn-build"
+        local args=() arg
+        case "$VPN_PROVIDER" in
+            amnezia) args=(-config /etc/safe-space/vpn-config -socks-listen "$VPN_IP:1080" -http-listen "") ;;
+            custom)
+                for arg in "${VPN_ARGS[@]}"; do
+                    arg=${arg//@TRANSIT_IP@/$VPN_IP}
+                    args+=("${arg//@CONFIG@/\/etc\/safe-space\/vpn-config}")
+                done
+                ;;
+            *) die "Unknown VPN_PROVIDER" ;;
+        esac
+        create_secret "$VPN_SECRET" "$VPN_CONFIG" >/dev/null
+        podman run -d --name "$VPN" --network "$TRANSIT:ip=$VPN_IP" --network "$VPN_UPLINK" \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 \
+            --read-only --http-proxy=false --no-hosts \
+            --secret "$VPN_SECRET,target=/etc/safe-space/vpn-config,uid=65532,gid=65532,mode=0400" \
+            "$VPN_IMAGE" "${args[@]}" >/dev/null
+        if ! validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK" || ! running "$VPN"; then
+            die "Bad VPN adapter topology or startup"
+        fi
+        opts+=(--network "$TRANSIT")
+        vars+=(-e "SOCKS_UPSTREAM=$VPN_IP:1080" -e "TRANSIT_SUBNET=$TRANSIT_SUBNET")
+        if [[ $mode == split ]]; then
+            opts+=(--network "$UPLINK")
+            vars+=(-e "VPN_SPLIT_CIDRS=${VPN_SPLIT_CIDRS[*]}" -e "DIRECT_SPLIT_CIDRS=${DIRECT_SPLIT_CIDRS[*]}" -e "VPN_SPLIT_PROBE=$VPN_SPLIT_PROBE" -e "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE")
+        fi
+    else
+        opts+=(--network "$UPLINK")
+    fi
+    if ! podman run -d --name "$PROXY" "${opts[@]}" "${vars[@]}" \
+        --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+        --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 \
+        --read-only --http-proxy=false --no-hosts --dns 127.0.0.1 "$PROXY_IMAGE" >/dev/null; then
+        die "Proxy startup failed; rolling back"
+    fi
+    if [[ $mode == vpn ]]; then
+        if ! validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || ! no_default "$PROXY"; then die "Bad VPN proxy topology"; fi
+    elif [[ $mode == split ]]; then
+        validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
+        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "${DIRECT_SPLIT_PROBE:-1.1.1.1:443}"
+    else
+        if ! validate_attachment "$PROXY" "$NETWORK" "$UPLINK"; then die "Bad direct proxy topology"; fi
+    fi
+    # The proxy binds to the internal address, not loopback.
+    local ready=false
+    for ((i=0;i<30;i++)); do
+        if ! running "$PROXY"; then break; fi
+        if podman exec "$PROXY" nc -z -w 1 "$PROXY_IP" 3128 >/dev/null 2>&1; then ready=true; break; fi
+        sleep .2
+    done
+    if [[ $ready != true ]]; then
+        podman logs "$PROXY" >&2 || true
+        die "Egress proxy failed to listen"
+    fi
+    echo "Egress mode: $mode"
+    trap - EXIT INT TERM
+)
+
+vpn_generation() {
+    local name state
+    for name in "$NAME" "$PROXY" "$VPN"; do
+        state=$(podman inspect -f '{{.Id}} {{.State.Running}} {{.State.StartedAt}}' "$name") || return 1
+        [[ "$state" == *" true "* ]] || return 1
+        printf '%s\n' "$state"
+    done
+}
+
+# A listening proxy alone does not establish that the VPN tunnel works.
+vpn_probe() {
+    local actual before after i expected=${1:-} snapshot=${2:-}
+    before=$(vpn_generation) || die "VPN components are not available"
+    [[ -z "$snapshot" || "$snapshot" == "$before" ]] || die "VPN generation changed before probe"
+    running "$NAME" || die "Desktop is not running"
+    running "$PROXY" || die "VPN proxy is not running"
+    running "$VPN" || die "VPN adapter is not running"
+    validate_attachment "$NAME" "$NETWORK" || die "Unsafe desktop topology"
+    no_default "$NAME" || die "Unexpected desktop default route"
+    actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY")
+    if [[ -n "$expected" ]]; then
+        grep -Fxq "MODE=$expected" <<<"$actual" || die "Requested VPN mode changed before probe"
+    fi
+    if grep -Fxq 'MODE=split' <<<"$actual"; then
+        if grep -Eq '^DIRECT_SPLIT_CIDRS=.+$' <<<"$actual"; then echo "Split policy: direct exceptions (default VPN)"; else echo "Split policy: VPN inclusion (default direct)"; fi
+        validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
+        validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK" || die "Unexpected VPN topology"
+        local protected direct
+        protected=$(sed -n 's/^VPN_SPLIT_PROBE=//p' <<<"$actual")
+        direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
+        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "${direct:-1.1.1.1:443}"
+        if [[ -z "$protected" && -z "$direct" ]]; then
+            after=$(vpn_generation) || die "VPN stopped during probe"
+            [[ "$before" == "$after" ]] || die "VPN changed during probe"
+            echo "Split topology validated; TCP connectivity not verified (configure both split probes)"
+            return 0
+        fi
+        for ((i=0;i<4;i++)); do
+            after=$(vpn_generation) || die "VPN stopped during probe"
+            [[ "$before" == "$after" ]] || die "VPN changed during probe"
+            if python3 scripts/connect-probe.py "$PROXY_IP" "$protected" 200 &&
+                python3 scripts/connect-probe.py "$PROXY_IP" "$direct" 200; then
+                after=$(vpn_generation) || die "VPN stopped during probe"
+                [[ "$before" == "$after" ]] || die "VPN changed during probe"
+                echo "Split VPN and direct TCP probes passed (verify exit routes separately)"
+                return 0
+            fi
+            sleep 2
+        done
+        die "Split connectivity probe failed; VPN-selected destinations never fall back to direct"
+    fi
+    grep -Fxq 'MODE=vpn' <<<"$actual" || die "Proxy not in VPN mode"
+    validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || die "Proxy is not VPN-only"
+    no_default "$PROXY" || die "Unexpected proxy default route"
+    validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK" || die "Unexpected VPN topology"
+    for ((i=0;i<4;i++)); do
+        after=$(vpn_generation) || die "VPN stopped or replaced during probe"
+        [[ "$before" == "$after" ]] || die "VPN changed during probe"
+        if podman exec --user dev "$NAME" curl -q --noproxy '' \
+            -x "http://$PROXY_IP:3128" -fsS --connect-timeout 30 --max-time 35 \
+            https://example.com/ -o /dev/null; then
+            after=$(vpn_generation) || die "VPN stopped during probe"
+            [[ "$before" == "$after" ]] || die "VPN changed during probe"
+            echo "VPN-only HTTPS probe passed"
+            return 0
+        fi
+        sleep 2
+    done
+    die "VPN HTTPS probe failed; no direct fallback. Inspect VPN/proxy logs or run make vpn-off."
+}
+vpn_status() {
+    if ! running "$PROXY"; then
+        if running "$VPN"; then echo "VPN adapter running, proxy unavailable"; return 1; fi
+        if exists "$PROXY" || exists "$VPN"; then
+            echo "VPN inactive but stopped containers remain; run make vpn-off" >&2
+            return 1
+        fi
+        echo "VPN offline (no egress proxy or adapter)"
+        return 0
+    fi
+    local actual
+    actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY")
+    if grep -Fxq 'MODE=direct' <<<"$actual"; then
+        validate_attachment "$PROXY" "$NETWORK" "$UPLINK" || die "Unexpected direct proxy topology"
+        if running "$VPN"; then die "Inconsistent direct mode: VPN adapter still running"; fi
+        echo "VPN disabled: direct proxy mode is active"
+        return 0
+    fi
+    if grep -Fxq 'MODE=split' <<<"$actual" && ! running "$VPN"; then
+        local direct
+        direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
+        validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
+        python3 scripts/split-topology.py "$PROXY" "$UPLINK" "${direct:-1.1.1.1:443}"
+        if [[ -z "$direct" ]]; then
+            echo "Split mode degraded: VPN adapter stopped; direct connectivity not tested (no probe)" >&2
+        elif python3 scripts/connect-probe.py "$PROXY_IP" "$direct" 200; then
+            echo "Split mode degraded: VPN adapter stopped; direct numeric path available" >&2
+        else
+            echo "Split mode degraded: VPN adapter stopped; direct probe also failed" >&2
+        fi
+        return 1
+    fi
+    vpn_probe
+}
+
+# The runtime mode alone cannot distinguish inclusion vs exception policies.
+validate_split_runtime() {
+    local actual
+    actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PROXY") || return 1
+    grep -Fxq 'MODE=split' <<<"$actual" &&
+        grep -Fxq "VPN_SPLIT_CIDRS=${VPN_SPLIT_CIDRS[*]}" <<<"$actual" &&
+        grep -Fxq "DIRECT_SPLIT_CIDRS=${DIRECT_SPLIT_CIDRS[*]}" <<<"$actual" &&
+        grep -Fxq "VPN_SPLIT_PROBE=$VPN_SPLIT_PROBE" <<<"$actual" &&
+        grep -Fxq "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE" <<<"$actual" ||
+        die "Runtime split policy differs from config.sh; apply make vpn-on first"
+}
