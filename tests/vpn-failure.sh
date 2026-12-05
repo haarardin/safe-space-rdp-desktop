@@ -6,6 +6,8 @@ network=$2 transit=$3
 name=safe-space-rdp-desktop
 vpn=safe-space-vpn
 uplink=${4:?uplink network required}
+vpn_uplink=${5:?VPN uplink network required}
+podman inspect -f '{{json .NetworkSettings.Networks}}' "$vpn" | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$transit" "$vpn_uplink"
 actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' safe-space-egress)
 if grep -Fxq 'MODE=split' <<<"$actual"; then
     podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-egress | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$network" "$transit" "$uplink"
@@ -16,8 +18,9 @@ if grep -Fxq 'MODE=split' <<<"$actual"; then
     probe(){ python3 scripts/connect-probe.py "$1" "$2" "$3"; }
     probe "$1" "$protected" 200
     probe "$1" "$direct" 200
-    podman stop "$vpn" >/dev/null
     trap 'podman start "$vpn" >/dev/null' EXIT
+    podman stop "$vpn" >/dev/null
+    python3 scripts/split-topology.py safe-space-egress "$uplink" "$direct"
     probe "$1" "$protected" 502
     probe "$1" "$direct" 200
     podman start "$vpn" >/dev/null
@@ -37,15 +40,15 @@ podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-egress | pytho
 v4=$(podman exec safe-space-egress ip -4 route show default)
 v6=$(podman exec safe-space-egress ip -6 route show default)
 [[ -z "$v4" && -z "$v6" ]]
-request(){ podman exec --user dev "$name" curl --noproxy '' -x "$proxy" -fsS --max-time 20 https://example.com/ -o /dev/null; }
+request(){ podman exec --user dev "$name" curl -q --noproxy '' -x "$proxy" -fsS --max-time 35 https://example.com/ -o /dev/null; }
 request
-podman stop "$vpn" >/dev/null
 restore(){ podman start "$vpn" >/dev/null; }
 trap restore EXIT
+podman stop "$vpn" >/dev/null
 # The proxy must remain reachable and explicitly reject both CONNECTs as unavailable,
 # rather than treating a crashed proxy, curl, or podman exec as success.
 for url in https://example.com/ https://1.1.1.1/; do
-    code=$(podman exec --user dev "$name" curl --noproxy '' -x "$proxy" -ksS --max-time 35 -o /dev/null -w '%{http_connect}' "$url" 2>/dev/null || true)
+    code=$(podman exec --user dev "$name" curl -q --noproxy '' -x "$proxy" -ksS --max-time 35 -o /dev/null -w '%{http_connect}' "$url" 2>/dev/null || true)
     [[ "$code" == 502 ]] || { echo "FAIL: expected proxy 502 for $url, got $code" >&2; exit 1; }
 done
 restore

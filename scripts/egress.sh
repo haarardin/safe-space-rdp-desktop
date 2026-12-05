@@ -40,18 +40,23 @@ egress() (
     network
     if running "$NAME"; then
         validate_attachment "$NAME" "$NETWORK" || die "Desktop network differs; run make up"
+        no_default "$NAME" || die "Unsafe desktop default route"
         local actual
         actual=$(podman inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME")
         grep -Fxq "SAFE_PROXY_IP=$PROXY_IP" <<<"$actual" || die "Desktop proxy IP changed; run make up"
     fi
     podman image exists "$PROXY_IMAGE" || die "Run make build first"
-    python3 scripts/networks.py ensure "$UPLINK" "$UPLINK_SUBNET" outbound
+    if [[ $mode == direct || $mode == split ]]; then
+        python3 scripts/networks.py ensure "$UPLINK" "$UPLINK_SUBNET" outbound
+    fi
     blocked=$(python3 scripts/networks.py blocks "${EXTRA_BLOCK_CIDRS[@]}")
     local opts=(--network "$NETWORK:ip=$PROXY_IP")
     local vars=(-e "MODE=$mode" -e "LISTEN=$PROXY_IP:3128" -e "CLIENT_SUBNET=$INTERNAL_SUBNET"
                 -e "BLOCK_CIDRS=$blocked" -e "DNS_IP=$DNS_IP")
     if [[ $mode == vpn || $mode == split ]]; then
         python3 scripts/networks.py ensure "$TRANSIT" "$TRANSIT_SUBNET" internal
+        # Never share the direct proxy uplink with the VPN adapter.
+        python3 scripts/networks.py ensure "$VPN_UPLINK" "$VPN_UPLINK_SUBNET" outbound
         [[ -s "$VPN_CONFIG" ]] || die "Missing VPN_CONFIG"
         podman image exists "$VPN_IMAGE" || die "Build provider: make vpn-build"
         local args=() arg
@@ -66,13 +71,13 @@ egress() (
             *) die "Unknown VPN_PROVIDER" ;;
         esac
         create_secret "$VPN_SECRET" "$VPN_CONFIG" >/dev/null
-        podman run -d --name "$VPN" --network "$TRANSIT:ip=$VPN_IP" --network "$UPLINK" \
+        podman run -d --name "$VPN" --network "$TRANSIT:ip=$VPN_IP" --network "$VPN_UPLINK" \
             --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
             --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 \
             --read-only --http-proxy=false --no-hosts \
             --secret "$VPN_SECRET,target=/etc/safe-space/vpn-config,uid=65532,gid=65532,mode=0400" \
             "$VPN_IMAGE" "${args[@]}" >/dev/null
-        if ! validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || ! running "$VPN"; then
+        if ! validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK" || ! running "$VPN"; then
             die "Bad VPN adapter topology or startup"
         fi
         opts+=(--network "$TRANSIT")
@@ -139,7 +144,7 @@ vpn_probe() {
     if grep -Fxq 'MODE=split' <<<"$actual"; then
         if grep -Eq '^DIRECT_SPLIT_CIDRS=.+$' <<<"$actual"; then echo "Split policy: direct exceptions (default VPN)"; else echo "Split policy: VPN inclusion (default direct)"; fi
         validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
-        validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || die "Unexpected VPN topology"
+        validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK" || die "Unexpected VPN topology"
         local protected direct
         protected=$(sed -n 's/^VPN_SPLIT_PROBE=//p' <<<"$actual")
         direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
@@ -167,11 +172,11 @@ vpn_probe() {
     grep -Fxq 'MODE=vpn' <<<"$actual" || die "Proxy not in VPN mode"
     validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" || die "Proxy is not VPN-only"
     no_default "$PROXY" || die "Unexpected proxy default route"
-    validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || die "Unexpected VPN topology"
+    validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK" || die "Unexpected VPN topology"
     for ((i=0;i<4;i++)); do
         after=$(vpn_generation) || die "VPN stopped or replaced during probe"
         [[ "$before" == "$after" ]] || die "VPN changed during probe"
-        if podman exec --user dev "$NAME" curl --noproxy '' \
+        if podman exec --user dev "$NAME" curl -q --noproxy '' \
             -x "http://$PROXY_IP:3128" -fsS --connect-timeout 30 --max-time 35 \
             https://example.com/ -o /dev/null; then
             after=$(vpn_generation) || die "VPN stopped during probe"

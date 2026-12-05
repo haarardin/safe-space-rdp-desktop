@@ -5,7 +5,7 @@ cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
 RDP_BIND_ADDRESS=127.0.0.1
 RDP_ALLOWED_CIDRS=("127.0.0.1/32")
 RDP_PORT=3389 CPUS=6 MEMORY=8g SHM_SIZE=2g DATA_DIR=./data
-INTERNAL_SUBNET=10.253.87.0/24 TRANSIT_SUBNET=10.253.88.0/24 UPLINK_SUBNET=10.253.89.0/24
+INTERNAL_SUBNET=10.253.87.0/24 TRANSIT_SUBNET=10.253.88.0/24 UPLINK_SUBNET=10.253.89.0/24 VPN_UPLINK_SUBNET=10.253.90.0/24
 EGRESS_MODE=offline DNS_IP=1.1.1.1 VPN_PROVIDER=amnezia VPN_CONFIG=./vpn.conf
 VPN_IMAGE=localhost/safe-space-amnezia:local
 MOUNTS=() EXTRA_BLOCK_CIDRS=() VPN_ARGS=() VPN_SPLIT_CIDRS=() DIRECT_SPLIT_CIDRS=() PEER_HOSTS=()
@@ -23,6 +23,7 @@ VPN=safe-space-vpn
 NETWORK=safe-space-rdp-internal
 TRANSIT=safe-space-rdp-transit
 UPLINK=safe-space-rdp-uplink
+VPN_UPLINK=safe-space-rdp-vpn-uplink
 SECRET=safe-space-rdp-password
 VPN_SECRET=safe-space-vpn-config
 RELAY=safe-space-rdp-relay.service

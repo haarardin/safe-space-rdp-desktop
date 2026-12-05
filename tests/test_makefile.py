@@ -11,7 +11,7 @@ class TestMakeRecipes(unittest.TestCase):
 
     def test_check_expands_shell_variables_not_make_variables(self):
         output = self.dry_run("check")
-        self.assertIn('bash tests/smoke.sh "$RDP_PORT" "$NETWORK" "$PROXY_IP" "$mode" "$TRANSIT" "$UPLINK" "$RDP_BIND_ADDRESS" "${RDP_ALLOWED_CIDRS[@]}"', output)
+        self.assertIn('bash tests/smoke.sh "$RDP_PORT" "$NETWORK" "$PROXY_IP" "$mode" "$TRANSIT" "$UPLINK" "$VPN_UPLINK" "$RDP_BIND_ADDRESS" "${RDP_ALLOWED_CIDRS[@]}"', output)
 
     def test_relay_failure_cleanup(self):
         output = self.dry_run("up")

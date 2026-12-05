@@ -6,8 +6,9 @@ PROXY_IP=${3:-10.253.87.10}
 MODE=${4:?expected mode required}
 TRANSIT=${5:?transit network required}
 UPLINK=${6:?uplink network required}
-RDP_BIND_ADDRESS=${7:?RDP bind address required}
-shift 7
+VPN_UPLINK=${7:?VPN uplink network required}
+RDP_BIND_ADDRESS=${8:?RDP bind address required}
+shift 8
 [[ $# -gt 0 ]]
 [[ $MODE == direct || $MODE == vpn || $MODE == split || $MODE == offline ]]
 NAME=safe-space-rdp-desktop
@@ -61,7 +62,7 @@ if [[ $MODE != offline ]]; then
         others=("$TRANSIT")
         if [[ $MODE == split ]]; then others+=("$UPLINK"); fi
         [[ $(podman inspect -f '{{.State.Running}}' safe-space-vpn) == true ]]
-        podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-vpn | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$TRANSIT" "$UPLINK"
+        podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-vpn | python3 -c 'import json,sys; assert set(json.load(sys.stdin))==set(sys.argv[1:])' "$TRANSIT" "$VPN_UPLINK"
         proxy_v4=$(podman exec safe-space-egress ip -4 route show default)
         proxy_v6=$(podman exec safe-space-egress ip -6 route show default)
         if [[ $MODE == vpn ]]; then [[ -z "$proxy_v4" && -z "$proxy_v6" ]]; fi

@@ -109,6 +109,7 @@ DATA_DIR=./data
 INTERNAL_SUBNET=10.253.87.0/24
 TRANSIT_SUBNET=10.253.88.0/24
 UPLINK_SUBNET=10.253.89.0/24
+VPN_UPLINK_SUBNET=10.253.90.0/24
 
 EGRESS_MODE=vpn
 VPN_SPLIT_CIDRS=()
@@ -241,7 +242,7 @@ podman --remote=false exec safe-space-rdp-desktop ip -4 route show default
 ```
 
 Expected desktop = internal only; proxy = internal + transit; adapter =
-transit + uplink. Both desktop and proxy must lack IPv4 and IPv6 default
+transit + dedicated VPN uplink (`safe-space-rdp-vpn-uplink`). Both desktop and proxy must lack IPv4 and IPv6 default
 routes in full VPN mode. A split-mode proxy additionally has the direct uplink; only the desktop must always lack a default route. Use these additional commands:
 
 ```bash
@@ -428,7 +429,7 @@ make up
 Skip removal of a network if it does not exist. Do not use --force, prune,
 system reset or delete unrelated networks. The launcher refuses old
 DNS-enabled bridges rather than silently accepting them. The uplink
-network and persisted files/secrets do not need removal. The VPN image
+networks and persisted files/secrets do not need removal. The VPN image
 does not need rebuilding for this change. New deployments skip migration.
 
 Use a free fixed address on your configured INTERNAL_SUBNET for a trusted
@@ -457,6 +458,36 @@ any explicitly reported gateway, loopback and a public resolver. Gateway-less
 internal networks (including Podman 5.4.2) are supported without adding a
 gateway. The system resolver must also fail to resolve an external hostname.
 A missing gateway or default route alone does not establish DNS isolation.
+
+
+### Upgrade from the shared-uplink draft
+
+The VPN adapter now uses its own outbound bridge
+`safe-space-rdp-vpn-uplink`, default subnet `10.253.90.0/24`.
+The original `safe-space-rdp-uplink` is reserved for direct proxy traffic.
+All four configured subnets must be distinct and unused. If the new
+default overlaps an existing network/host route, set VPN_UPLINK_SUBNET
+to another unused private /24 in config.sh. Existing networks, credentials
+and persistent data need not be deleted.
+
+With the desktop running, apply the host-side networking change:
+```bash
+git pull --ff-only
+make vpn-on
+make vpn-status
+make check
+make check-vpn  # configure both probes for split mode
+```
+No image rebuild or desktop restart is needed solely for the uplink
+change. Check both split directions again; a previous successful manual
+test predates this change. CI's older Podman runtime lost direct
+connectivity after adapter stop; the separate uplink is a mitigation,
+not a confirmed upstream root-cause fix.
+
+Keep VPN profiles outside the checkout. The desktop build context now
+allowlists only its necessary build inputs; Git also ignores .config
+directories and .conf/.vpn files. Already tracked secrets must be
+removed and rotated if ever exposed. Never publish VPN credentials.
 
 ## List-driven VPN routing
 

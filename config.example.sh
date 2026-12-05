@@ -17,7 +17,8 @@ DATA_DIR=./data
 # Use distinct unused private /24 networks.
 INTERNAL_SUBNET=10.253.87.0/24
 TRANSIT_SUBNET=10.253.88.0/24
-UPLINK_SUBNET=10.253.89.0/24
+UPLINK_SUBNET=10.253.89.0/24       # direct proxy only
+VPN_UPLINK_SUBNET=10.253.90.0/24   # VPN adapter only
 # direct | vpn | offline; legacy split is an alias for vpn.
 # VPN automatically selects routing from the two lists below.
 # Host controls: make vpn-on, make vpn-off, make vpn-status.

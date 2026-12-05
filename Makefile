@@ -164,12 +164,12 @@ check: ## Run live desktop and network smoke tests
 	mode="$$CHECK_MODE"
 	if [[ -z "$$mode" ]]; then mode=$$(effective_egress_mode "$$EGRESS_MODE"); fi
 	if [[ "$$mode" == split ]]; then validate_split_runtime; fi
-	bash tests/smoke.sh "$$RDP_PORT" "$$NETWORK" "$$PROXY_IP" "$$mode" "$$TRANSIT" "$$UPLINK" "$$RDP_BIND_ADDRESS" "$${RDP_ALLOWED_CIDRS[@]}"
+	bash tests/smoke.sh "$$RDP_PORT" "$$NETWORK" "$$PROXY_IP" "$$mode" "$$TRANSIT" "$$UPLINK" "$$VPN_UPLINK" "$$RDP_BIND_ADDRESS" "$${RDP_ALLOWED_CIDRS[@]}"
 
 check-vpn: ## Interrupt VPN and verify no fallback; restart adapter after test
 	source "$(ROOT)/scripts/common.sh"
 	lock_lifecycle
-	bash tests/vpn-failure.sh "$$PROXY_IP" "$$NETWORK" "$$TRANSIT" "$$UPLINK"
+	bash tests/vpn-failure.sh "$$PROXY_IP" "$$NETWORK" "$$TRANSIT" "$$UPLINK" "$$VPN_UPLINK"
 
 test: ## Run static tests without Podman, VPN or RDP
 	cd "$(ROOT)"

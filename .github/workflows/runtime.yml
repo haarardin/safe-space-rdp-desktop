@@ -93,7 +93,9 @@ jobs:
           podman inspect -f '{{.State.Running}}' safe-space-vpn | grep -Fx true
           python3 scripts/connect-probe.py 10.253.87.10 8.8.8.8:443 502
           python3 scripts/connect-probe.py 10.253.87.10 1.1.1.1:443 200
+          podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-vpn | python3 -c 'import json,sys; assert set(json.load(sys.stdin))=={"safe-space-rdp-transit","safe-space-rdp-vpn-uplink"}'
           podman stop safe-space-vpn
+          python3 scripts/split-topology.py safe-space-egress safe-space-rdp-uplink 1.1.1.1:443
           python3 scripts/connect-probe.py 10.253.87.10 8.8.8.8:443 502
           python3 scripts/connect-probe.py 10.253.87.10 1.1.1.1:443 200
           # Switch to default-VPN exceptions using the same reject-only fixture.
@@ -104,6 +106,7 @@ jobs:
           python3 scripts/connect-probe.py 10.253.87.10 8.8.8.8:443 502
           python3 scripts/connect-probe.py 10.253.87.10 1.1.1.1:443 200
           podman stop safe-space-vpn
+          python3 scripts/split-topology.py safe-space-egress safe-space-rdp-uplink 1.1.1.1:443
           python3 scripts/connect-probe.py 10.253.87.10 8.8.8.8:443 502
           python3 scripts/connect-probe.py 10.253.87.10 1.1.1.1:443 200
           # With both lists empty, full VPN must remove proxy's direct uplink.
@@ -124,6 +127,12 @@ jobs:
           podman logs safe-space-rdp-desktop || true
           podman logs safe-space-egress || true
           podman logs safe-space-vpn || true
+          podman network ls || true
+          podman network inspect safe-space-rdp-uplink safe-space-rdp-vpn-uplink safe-space-rdp-transit || true
+          podman exec safe-space-egress ip -4 addr show || true
+          podman exec safe-space-egress ip -4 route show || true
+          podman exec safe-space-egress ip -4 route get 1.1.1.1 || true
+          python3 -c 'import socket; socket.create_connection(("1.1.1.1",443),5).close(); print("Host direct TCP reachable")' || true
           sudo journalctl -k --no-pager -n 100 || true
           journalctl --user -u safe-space-rdp-relay.service --no-pager -n 100 || true
       - name: Cleanup

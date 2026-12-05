@@ -111,7 +111,7 @@ vpn:
                                       |
                                 [internal transit]
                                       |
-                            VPN SOCKS5 adapter -> uplink -> VPN server
+                            VPN SOCKS5 adapter -> dedicated VPN uplink -> VPN server
 
 split (either list populated):
   desktop/peers [internal only] -> filtered HTTP CONNECT proxy
@@ -122,7 +122,7 @@ offline:
   desktop/peers [internal only]; no egress proxy or VPN
 ```
 
-The desktop always joins only safe-space-rdp-internal. No ports are published by containers. A dedicated transit network is internal and never joined by the desktop. In direct mode the gateway alone has the uplink; in full VPN mode the gateway has only the two internal networks, while the VPN adapter alone has the uplink. Either split policy adds an uplink to the trusted gateway; the desktop remains internal-only. The gateway binds its listener only to its desktop-side IPv4 address. The VPN adapter must bind SOCKS5 to its transit address only. All bridges are created with isolate=true; the launcher validates driver, internal flag, IPv6 disabled, exact private /24, labels and overlap. Never silently reuse an old unrestricted bridge.
+The desktop always joins only safe-space-rdp-internal. No ports are published by containers. A dedicated transit network is internal and never joined by the desktop. In direct mode the proxy alone joins the direct uplink (`safe-space-rdp-uplink`, default 10.253.89.0/24). In full VPN mode the proxy has only the two internal networks and the VPN adapter joins its own `safe-space-rdp-vpn-uplink` (default 10.253.90.0/24). Either split policy adds the direct uplink to the proxy; the VPN adapter never shares that outbound bridge. The desktop remains internal-only. The separate uplinks reduce coupling when stopping the VPN adapter; both still depend on the host's rootless networking runtime. The gateway binds its listener only to its desktop-side IPv4 address. The VPN adapter must bind SOCKS5 to its transit address only. All bridges are created with isolate=true; the launcher validates driver, internal flag, IPv6 disabled, exact private /24, labels and overlap. Never silently reuse an old unrestricted bridge.
 
 ```bash
 make egress-offline
@@ -140,7 +140,7 @@ The host routes are snapshotted for the destination denylist when egress starts.
 
 The bundled experimental AmneziaWG adapter uses [synacker/amnezia-proxy](https://github.com/synacker/amnezia-proxy), pinned to a specific upstream commit in vpn/amnezia/Containerfile. It uses a userspace netstack, no TUN device or capabilities, SOCKS5 TCP only. It is a small third-party project, not the official Amnezia client and not independently audited. Review it before use; no claim of tested compatibility with your specific AWG config/server.
 
-Export a full-tunnel IPv4 config (.vpn or wg-quick .conf) from AmneziaVPN and keep it outside the repository/build context, preferably mode 0600. A numeric public Endpoint avoids host-side DNS for the VPN handshake. Private keys are not in Git, command line or environment; the file is stored as a Podman secret and mounted only into the adapter, with owner 65532 and mode 0400. Host user/Podman secret storage remains trusted.
+Export a full-tunnel IPv4 config (.vpn or wg-quick .conf) from AmneziaVPN and keep it outside the repository/build context, preferably mode 0600. A numeric public Endpoint avoids host-side DNS for the VPN handshake. Private keys are not in Git, command line or environment; the desktop build context is allowlisted to the Containerfile, package lists and three session scripts; local .config directories and VPN profiles are ignored by Git. Keep credentials outside the checkout anyway; ignore rules cannot protect already tracked files. The file is stored as a Podman secret and mounted only into the adapter, with owner 65532 and mode 0400. Host user/Podman secret storage remains trusted.
 
 ```bash
 # config.sh:
@@ -174,7 +174,7 @@ make vpn-status           # report actual mode and connectivity check
 make check
 ```
 
-These targets do not recreate the desktop, alter its mounts, or restart the RDP relay. Active external connections can break. VPN-off deliberately means offline, not direct internet. Direct internet requires the separate explicit `make egress-direct` command. The switches are runtime-only: `make up` and `make egress` still use EGRESS_MODE in config.sh, so keep EGRESS_MODE=vpn with both split lists empty (or offline) to prevent accidental direct startup. Full VPN status validates topology and HTTPS; split status validates topology and configured numeric TCP probes, or reports that connectivity is unverified when probes are absent. Neither attests the public exit IP. An unsuccessful probe returns nonzero and never switches to direct mode. VPN startup via make up also probes connectivity as configured after starting RDP; a failed probe leaves the desktop available for diagnostics. Connectivity probes release the lifecycle lock so make vpn-off can run while a probe is outstanding; a replaced/stopped generation invalidates probe success. Network setup failures roll back partial egress containers. Shutdown attempts both components even if Podman cleanup fails, reports failure rather than claiming success, and does not require network preflight. Existing config.sh files retain their explicit mode.
+These targets do not recreate the desktop, alter its mounts, or restart the RDP relay. Active external connections can break. VPN-off deliberately means offline, not direct internet. All-direct internet requires the separate explicit `make egress-direct` command. The switches are runtime-only: `make up` and `make egress` still use EGRESS_MODE in config.sh, so keep EGRESS_MODE=vpn with both split lists empty (or offline) to prevent accidental direct startup. Full VPN status validates topology and HTTPS; split status validates topology and configured numeric TCP probes, or reports that connectivity is unverified when probes are absent. Neither attests the public exit IP. An unsuccessful probe returns nonzero and never switches to direct mode. VPN startup via make up also probes connectivity as configured after starting RDP; a failed probe leaves the desktop available for diagnostics. Connectivity probes release the lifecycle lock so make vpn-off can run while a probe is outstanding; a replaced/stopped generation invalidates probe success. Network setup failures roll back partial egress containers. Shutdown attempts both components even if Podman cleanup fails, reports failure rather than claiming success, and does not require network preflight. Existing config.sh files retain their explicit mode.
 
 For another VPN implementation set VPN_PROVIDER=custom, VPN_IMAGE to your locally built/reviewed image, and VPN_ARGS to its command args. Tokens @TRANSIT_IP@ and @CONFIG@ are replaced with the adapter transit address and mounted secret path (/etc/safe-space/vpn-config). Custom images must pre-create this empty regular file in a root-owned directory at build time (mode 0400, owner 65532:65532); the real secret is mounted only at runtime. The absolute target avoids runc failures when /run/secrets is read-only. Rebuild the bundled adapter with make vpn-build after updating. The image must run as UID/GID 65532 without capabilities/devices, provide unauthenticated SOCKS5 TCP CONNECT by numeric IPv4 at @TRANSIT_IP@:1080, and never dial forwarded traffic outside its tunnel. Its own endpoint connection is necessarily on the uplink. Other VPN clients requiring TUN or NET_ADMIN are not currently supported by this restricted adapter contract. Changing providers does not require desktop rebuild. No arbitrary Podman options or host sockets are exposed.
 
@@ -209,7 +209,7 @@ make up
 Skip removal of a network if it does not exist. Do not use --force, prune,
 system reset or delete unrelated networks. The launcher refuses old
 DNS-enabled bridges rather than silently accepting them. The uplink
-network and persisted files/secrets do not need removal. The VPN image
+networks and persisted files/secrets do not need removal. The VPN image
 does not need rebuilding for this change. New deployments skip migration.
 
 Use a free fixed address on your configured INTERNAL_SUBNET for a trusted
@@ -283,7 +283,7 @@ gst-launch-1.0 -e pulsesrc ! audioconvert ! audioresample ! wavenc ! filesink lo
 gst-launch-1.0 filesrc location=/tmp/mic.wav ! wavparse ! audioconvert ! pulsesink
 ```
 
-Earlier CI passed image builds and RDP negotiation; subsequent CI observed unexpected external DNS resolution on the internal network, prompting the DNS isolation migration above. A full graphical Remmina session, real VPN connectivity and complete runtime lifecycle still require local verification. Static CI alone is not evidence that RDP/audio or network behavior works. The previous draft used rootful Podman and host nftables; if you started it, stop those old rootful containers and verify/remove only its dedicated nftables table/network manually. Rootless does not manage old rootful resources. Existing local data must be backed up and checked for ownership. Never remove unrelated networks or host firewall tables.
+Earlier CI passed image builds and RDP negotiation; subsequent CI observed unexpected external DNS resolution on the internal network, prompting the DNS isolation migration above. On 2026-12-05 the maintainer reported all manual acceptance checks passing on Debian 13 / rootless Podman 5.4.2, including both split policies, RDP microphone/playback, persistence and lifecycle. This report applies to commit d4f773a, not later changes. Runtime CI on Ubuntu 24.04 / Podman 4.9.3 passed startup, DNS isolation, RDP, offline/persistence and VPN-only failure tests but observed direct connectivity failure after VPN stop in split mode. Separate outbound bridges are a mitigation; the cause and final CI result still require verification. Static CI alone is not evidence that RDP/audio or network behavior works. The previous draft used rootful Podman and host nftables; if you started it, stop those old rootful containers and verify/remove only its dedicated nftables table/network manually. Rootless does not manage old rootful resources. Existing local data must be backed up and checked for ownership. Never remove unrelated networks or host firewall tables.
 
 ### Rootless cleanup failures
 
@@ -298,8 +298,38 @@ podman ps -a --filter name=safe-space
 
 Do not disable AppArmor or reset Podman. Check installed security updates and the actual denial first. A cleanup error remains an error; the project attempts both egress components but cannot guarantee shutdown when the runtime itself refuses operations.
 
-Runtime CI also uses a **reject-only SOCKS test fixture** to verify that unavailable VPN upstream traffic returns 502, VPN status fails, and host-side VPN-off preserves the desktop container. This is not a real VPN tunnel test and cannot demonstrate AmneziaWG compatibility or the expected exit IP.
+Runtime CI uses a **reject-only SOCKS test fixture** to verify unavailable VPN upstream traffic returns 502, VPN status fails, direct split destinations survive adapter stop, full VPN removes the direct uplink, and host-side VPN-off preserves the desktop container. This is not a real VPN tunnel test and cannot demonstrate AmneziaWG compatibility or the expected exit IP.
 
+
+
+### Upgrade from the shared-uplink draft
+
+The VPN adapter now uses its own outbound bridge
+`safe-space-rdp-vpn-uplink`, default subnet `10.253.90.0/24`.
+The original `safe-space-rdp-uplink` is reserved for direct proxy traffic.
+All four configured subnets must be distinct and unused. If the new
+default overlaps an existing network/host route, set VPN_UPLINK_SUBNET
+to another unused private /24 in config.sh. Existing networks, credentials
+and persistent data need not be deleted.
+
+With the desktop running, apply the host-side networking change:
+```bash
+git pull --ff-only
+make vpn-on
+make vpn-status
+make check
+make check-vpn  # configure both probes for split mode
+```
+No image rebuild or desktop restart is needed solely for the uplink
+change. Check both split directions again; a previous successful manual
+test predates this change. CI's older Podman runtime lost direct
+connectivity after adapter stop; the separate uplink is a mitigation,
+not a confirmed upstream root-cause fix.
+
+Keep VPN profiles outside the checkout. The desktop build context now
+allowlists only its necessary build inputs; Git also ignores .config
+directories and .conf/.vpn files. Already tracked secrets must be
+removed and rotated if ever exposed. Never publish VPN credentials.
 
 ## List-driven VPN routing
 

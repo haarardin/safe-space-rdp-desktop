@@ -25,7 +25,7 @@ egress offline
 
     def test_vpn_probe_rejects_direct_mode(self):
         r = self.shell("""
-NAME=desktop PROXY=proxy VPN=vpn NETWORK=internal TRANSIT=transit UPLINK=uplink
+NAME=desktop PROXY=proxy VPN=vpn NETWORK=internal TRANSIT=transit UPLINK=uplink VPN_UPLINK=vpn-uplink
 running() { return 0; }
 validate_attachment() { return 0; }
 no_default() { return 0; }
@@ -79,7 +79,7 @@ vpn_status
 
     def test_probe_rejects_replaced_generation(self):
         r = self.shell("""
-NAME=desktop PROXY=proxy VPN=vpn NETWORK=internal TRANSIT=transit UPLINK=uplink
+NAME=desktop PROXY=proxy VPN=vpn NETWORK=internal TRANSIT=transit UPLINK=uplink VPN_UPLINK=vpn-uplink
 PROXY_IP=10.253.87.10
 generation=old
 vpn_generation() { echo "$generation"; }
@@ -114,7 +114,7 @@ printf '%s\n' "${args[0]}"
 
     def test_probe_rejects_wrong_mode_before_network_probe(self):
         r = self.shell("""
-NAME=desktop PROXY=proxy VPN=vpn NETWORK=internal TRANSIT=transit UPLINK=uplink
+NAME=desktop PROXY=proxy VPN=vpn NETWORK=internal TRANSIT=transit UPLINK=uplink VPN_UPLINK=vpn-uplink
 vpn_generation() { echo generation; }
 running() { return 0; }
 validate_attachment() { return 0; }
@@ -178,3 +178,10 @@ validate_split_runtime
 """)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Runtime split policy differs", r.stderr)
+
+    def test_adapter_and_proxy_use_separate_uplinks(self):
+        script = (ROOT / "scripts/egress.sh").read_text()
+        self.assertIn('--network "$TRANSIT:ip=$VPN_IP" --network "$VPN_UPLINK"', script)
+        self.assertIn('validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK"', script)
+        self.assertIn('opts+=(--network "$UPLINK")', script)
+        self.assertNotIn('validate_attachment "$VPN" "$TRANSIT" "$UPLINK"', script)
