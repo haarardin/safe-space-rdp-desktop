@@ -1,0 +1,11 @@
+# Experimental third-party userspace provider; review upstream before use.
+FROM docker.io/library/golang:1.25-bookworm AS build
+ARG AWG_REF=f5a7912dba8b128ae5c1a3f68a06be7c1668b908
+WORKDIR /src
+RUN git clone https://github.com/synacker/amnezia-proxy.git . && git checkout --detach "$AWG_REF" && go mod download && go mod verify && CGO_ENABLED=0 go build -trimpath -o /amnezia-proxy .
+FROM docker.io/library/debian:13-slim
+COPY --from=build /amnezia-proxy /usr/local/bin/amnezia-proxy
+# Empty mount point only; real credentials arrive through Podman secret.
+RUN install -d -m 0755 /etc/safe-space && install -o 65532 -g 65532 -m 0400 /dev/null /etc/safe-space/vpn-config
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/amnezia-proxy"]
