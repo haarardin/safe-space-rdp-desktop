@@ -22,8 +22,8 @@ def validate(n, name, subnet, internal):
             or n.get("routes")
             or [s["subnet"] for s in n.get("subnets", [])] != [str(subnet)]):
         raise ValueError(f"Unsafe existing network {name}; do not reuse it")
-    if internal and not n.get("dns_enabled"):
-        raise ValueError(f"Internal peer DNS missing on {name}")
+    if internal and n.get("dns_enabled") is not False:
+        raise ValueError(f"Unsafe DNS-enabled internal network {name}; see DNS migration in docs/setup.md")
 
 def routes():
     return json.loads(run("ip", "-j", "-4", "route", "show", "table", "all"))
@@ -51,7 +51,7 @@ def ensure(name, cidr, internal):
         cmd = ["podman","--remote=false","network","create","--driver","bridge","--opt","isolate=true",
                "--label",f"{LABEL}={name}","--subnet",str(subnet)]
         if internal:
-            cmd.append("--internal")
+            cmd.extend(["--internal", "--disable-dns"])
         subprocess.run(cmd+[name],check=True)
     validate(inspect(name),name,subnet,internal)
 

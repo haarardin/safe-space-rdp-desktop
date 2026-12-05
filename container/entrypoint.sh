@@ -6,6 +6,8 @@ hash=$(cat "$secret")
 [[ "$hash" == '$6$'* ]] || { echo "Invalid password hash" >&2; exit 1; }
 printf 'dev:%s\n' "$hash" | chpasswd -e
 unset hash
+# Validated by the trusted host launcher; no automatic peer DNS service.
+if [[ -n ${SAFE_PEER_HOSTS:-} ]]; then printf "\n%s\n" "$SAFE_PEER_HOSTS" >> /etc/hosts; fi
 # PAM sessions and GUI applications must receive the proxy even if sesman
 # does not preserve the service process environment.
 [[ "${SAFE_PROXY_IP:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1

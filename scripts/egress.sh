@@ -11,6 +11,7 @@ effective_egress_mode() {
         die "Fill only one of VPN_SPLIT_CIDRS or DIRECT_SPLIT_CIDRS"
     fi
     if (( ${#VPN_SPLIT_CIDRS[@]} || ${#DIRECT_SPLIT_CIDRS[@]} )); then
+        python3 scripts/split-config.py "${VPN_SPLIT_CIDRS[*]}" "${DIRECT_SPLIT_CIDRS[*]}" "${VPN_SPLIT_PROBE:-}" "${DIRECT_SPLIT_PROBE:-}" || return 1
         printf '%s\n' split
     else
         printf '%s\n' vpn
@@ -86,7 +87,7 @@ egress() (
     if ! podman run -d --name "$PROXY" "${opts[@]}" "${vars[@]}" \
         --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
         --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 \
-        --read-only --http-proxy=false --no-hosts "$PROXY_IMAGE" >/dev/null; then
+        --read-only --http-proxy=false --no-hosts --dns 127.0.0.1 "$PROXY_IMAGE" >/dev/null; then
         die "Proxy startup failed; rolling back"
     fi
     if [[ $mode == vpn ]]; then
@@ -136,6 +137,7 @@ vpn_probe() {
         grep -Fxq "MODE=$expected" <<<"$actual" || die "Requested VPN mode changed before probe"
     fi
     if grep -Fxq 'MODE=split' <<<"$actual"; then
+        if grep -Eq '^DIRECT_SPLIT_CIDRS=.+$' <<<"$actual"; then echo "Split policy: direct exceptions (default VPN)"; else echo "Split policy: VPN inclusion (default direct)"; fi
         validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
         validate_attachment "$VPN" "$TRANSIT" "$UPLINK" || die "Unexpected VPN topology"
         local protected direct

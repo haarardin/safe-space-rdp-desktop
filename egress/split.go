@@ -24,7 +24,7 @@ func parseVPNPrefixes(raw string) ([]netip.Prefix,error) {
   }
   prefixes=append(prefixes,prefix)
  }
- if len(prefixes)==0 { return nil,fmt.Errorf("split mode requires nonempty VPN_SPLIT_CIDRS") }
+ if len(prefixes)==0 { return nil,fmt.Errorf("split CIDR list must not be empty") }
  return prefixes,nil
 }
 

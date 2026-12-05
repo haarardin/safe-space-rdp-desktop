@@ -16,6 +16,7 @@ cleanup(){ podman rm -f "$PEER" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 run(){ podman exec --user dev "$NAME" "$@"; }
 [[ $(podman network inspect -f '{{.Internal}}' "$NETWORK") == true ]]
+python3 scripts/dns-isolation.py "$NAME" "$NETWORK"
 podman inspect -f '{{json .NetworkSettings.Networks}}' "$NAME" | python3 -c 'import json,sys; assert set(json.load(sys.stdin))=={sys.argv[1]}' "$NETWORK"
 v4=$(run ip -4 route show default)
 v6=$(run ip -6 route show default)
@@ -97,11 +98,12 @@ run gst-inspect-1.0 webrtcbin >/dev/null
 podman run -d --name "$PEER" --network "$NETWORK" --user dev --cap-drop ALL \
     --security-opt no-new-privileges --entrypoint python3 localhost/safe-space-rdp-desktop:local \
     -m http.server 18080 --bind 0.0.0.0 >/dev/null
+peer_ip=$(podman inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" "$PEER")
 for ((i=0;i<20;i++)); do
-    if run curl --noproxy '*' -fsS --max-time 2 "http://$PEER:18080/" >/dev/null; then break; fi
+    if run curl --noproxy '*' -fsS --max-time 2 "http://$peer_ip:18080/" >/dev/null; then break; fi
     sleep 1
 done
-run curl --noproxy '*' -fsS --max-time 5 "http://$PEER:18080/" >/dev/null
+run curl --noproxy '*' -fsS --max-time 5 "http://$peer_ip:18080/" >/dev/null
 # A peer must not be able to connect to the XRDP service.
 peer_target=$(podman inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" "$NAME")
 podman exec "$PEER" python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(3); rc=s.connect_ex((sys.argv[1],3389)); s.close(); assert rc != 0, "RDP exposed to peer"' "$peer_target"

@@ -50,6 +50,10 @@ VPN_IMAGE=localhost/safe-space-amnezia:local
 # Custom images must pre-create an empty /etc/safe-space/vpn-config file
 # (owner 65532:65532, mode 0400); Podman mounts the real secret at runtime.
 VPN_ARGS=()
+# Trusted static peer aliases (use a fixed IP on the internal network).
+PEER_HOSTS=(
+    # "redis=10.253.87.20"
+)
 MOUNTS=(
     # "$HOME/projects/my-service|/mnt/my-service|rw"
     # "$HOME/projects/shared-lib|/mnt/shared-lib|ro"
