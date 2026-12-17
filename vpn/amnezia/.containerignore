@@ -12,3 +12,7 @@
 !config_test.go
 !socks_test.go
 !tunnel_test.go
+
+!options.go
+!relay.go
+!relay_test.go

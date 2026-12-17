@@ -219,6 +219,14 @@ wait_bundled_vpn
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("logs --tail 50 vpn", r.stderr)
 
+    def test_vpn_build_context_allows_every_go_source(self):
+        # The strict allowlist must not accidentally omit new Go sources.
+        directory = ROOT / "vpn/amnezia"
+        rules = set((directory / ".containerignore").read_text().splitlines())
+        self.assertIn("**", rules)
+        for source in directory.glob("*.go"):
+            self.assertIn("!" + source.name, rules, source.name)
+
     def test_adapter_and_proxy_use_separate_uplinks(self):
         script = (ROOT / "scripts/egress.sh").read_text()
         self.assertIn('--network "$TRANSIT:ip=$VPN_IP" --network "$VPN_UPLINK"', script)
