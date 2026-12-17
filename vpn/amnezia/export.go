@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -27,7 +29,7 @@ func readProfile(path string) (profile, error) {
 }
 
 func decodeProfile(data []byte) (profile, error) {
-	data = bytes.TrimSpace(data)
+	data = bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(data), []byte("\uFEFF")))
 	if bytes.HasPrefix(data, []byte("vpn://")) {
 		ini, err := decodeExport(string(data[len("vpn://"):]))
 		if err != nil {
@@ -58,8 +60,8 @@ func decodeExport(payload string) (string, error) {
 	}
 	// last_config is snake_case in the export; use explicit tags below.
 	var wire struct {
-		DNS1 string
-		DNS2 string
+		DNS1       string
+		DNS2       string
 		Containers []struct {
 			AWG *struct {
 				LastConfig string `json:"last_config"`
@@ -75,7 +77,7 @@ func decodeExport(payload string) (string, error) {
 		}
 		var last struct {
 			Config string
-			MTU    string
+			MTU    json.RawMessage
 		}
 		if json.Unmarshal([]byte(c.AWG.LastConfig), &last) != nil || last.Config == "" {
 			return "", fmt.Errorf("invalid vpn:// AmneziaWG config")
@@ -86,21 +88,46 @@ func decodeExport(payload string) (string, error) {
 		if wire.DNS2 == "" {
 			wire.DNS2 = "1.0.0.1"
 		}
-		ini := strings.NewReplacer("$PRIMARY_DNS", wire.DNS1, "$SECONDARY_DNS", wire.DNS2).Replace(last.Config)
-		if last.MTU != "" {
+		ini := last.Config
+		for _, replacement := range []struct{ placeholder, value string }{
+			{"$PRIMARY_DNS", wire.DNS1}, {"$SECONDARY_DNS", wire.DNS2},
+		} {
+			if !strings.Contains(ini, replacement.placeholder) {
+				continue
+			}
+			ip, err := netip.ParseAddr(strings.TrimSpace(replacement.value))
+			if err != nil || ip.IsUnspecified() || ip.Zone() != "" {
+				return "", fmt.Errorf("invalid vpn:// DNS placeholder value")
+			}
+			ini = strings.ReplaceAll(ini, replacement.placeholder, ip.String())
+		}
+		if len(last.MTU) != 0 && string(last.MTU) != "null" {
 			raw, err := parseINI(strings.NewReader(ini))
 			if err != nil {
 				return "", err
 			}
 			if raw.iface["mtu"] == "" {
-				lines := strings.Split(ini, "\n")
-				for i, line := range lines {
-					if strings.EqualFold(strings.TrimSpace(line), "[Interface]") {
-						lines[i] += "\nMTU = " + last.MTU
-						break
-					}
+				// Exports can represent MTU as a numeric JSON value
+				// or a quoted string. Never inject arbitrary text.
+				mtuText := string(last.MTU)
+				if last.MTU[0] == '"' && json.Unmarshal(last.MTU, &mtuText) != nil {
+					return "", fmt.Errorf("invalid vpn:// MTU")
 				}
-				ini = strings.Join(lines, "\n")
+				mtuText = strings.TrimSpace(mtuText)
+				if mtuText != "" {
+					mtu, err := parseMTU(mtuText)
+					if err != nil {
+						return "", err
+					}
+					lines := strings.Split(ini, "\n")
+					for i, line := range lines {
+						if strings.EqualFold(cleanConfigLine(line), "[Interface]") {
+							lines[i] += "\nMTU = " + strconv.Itoa(mtu)
+							break
+						}
+					}
+					ini = strings.Join(lines, "\n")
+				}
 			}
 		}
 		return ini, nil

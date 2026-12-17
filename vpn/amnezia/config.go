@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/ecdh"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -71,6 +72,15 @@ func knownKey(key string, peer bool) bool {
 	return false
 }
 
+// Use the same comment/BOM rules when parsing and locating export sections.
+func cleanConfigLine(line string) string {
+	line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "\uFEFF"))
+	if i := strings.IndexAny(line, "#;"); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	return line
+}
+
 func parseINI(r io.Reader) (rawProfile, error) {
 	raw := rawProfile{iface: make(map[string]string)}
 	s := bufio.NewScanner(r)
@@ -78,10 +88,7 @@ func parseINI(r io.Reader) (rawProfile, error) {
 	var current map[string]string
 	var isPeer, seenInterface bool
 	for n := 1; s.Scan(); n++ {
-		line := strings.TrimSpace(s.Text())
-		if i := strings.IndexAny(line, "#;"); i >= 0 {
-			line = strings.TrimSpace(line[:i])
-		}
+		line := cleanConfigLine(s.Text())
 		if line == "" {
 			continue
 		}
@@ -111,8 +118,17 @@ func parseINI(r io.Reader) (rawProfile, error) {
 		if !knownKey(key, isPeer) {
 			return raw, fmt.Errorf("line %d: unsupported configuration field", n)
 		}
-		if strings.ContainsAny(value, "\r\n\x00") || value == "" {
-			return raw, fmt.Errorf("line %d: empty or invalid field", n)
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return raw, fmt.Errorf("line %d: invalid field", n)
+		}
+		if value == "" {
+			switch key {
+			case "privatekey", "publickey", "address", "endpoint", "allowedips":
+				return raw, fmt.Errorf("line %d: required field is empty", n)
+			}
+			// Exported profiles can contain blank unused I1-I5, DNS,
+			// MTU, PSK or AWG options. Treat optional blanks as absent.
+			continue
 		}
 		if old, exists := current[key]; exists {
 			switch key {
@@ -160,6 +176,14 @@ func splitValues(s string) []string {
 	return parts
 }
 
+func parseMTU(value string) (int, error) {
+	mtu, err := strconv.Atoi(value)
+	if err != nil || mtu < 576 || mtu > 9000 {
+		return 0, fmt.Errorf("invalid Interface.MTU (expected 576..9000)")
+	}
+	return mtu, nil
+}
+
 func parseProfile(r io.Reader) (profile, error) {
 	raw, err := parseINI(r)
 	cfg := profile{mtu: 1420}
@@ -170,6 +194,15 @@ func parseProfile(r io.Reader) (profile, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("Interface.PrivateKey: %w", err)
 	}
+	if key == strings.Repeat("0", 64) {
+		return cfg, fmt.Errorf("Interface.PrivateKey must not be zero")
+	}
+	privateBytes, _ := hex.DecodeString(key) // decodeKey already validated it.
+	private, err := ecdh.X25519().NewPrivateKey(privateBytes)
+	if err != nil {
+		return cfg, fmt.Errorf("invalid Interface.PrivateKey")
+	}
+	ownPublic := hex.EncodeToString(private.PublicKey().Bytes())
 	cfg.fields = append(cfg.fields, field{"private_key", key})
 	for _, f := range deviceFields {
 		if value, ok := raw.iface[f.ini]; ok {
@@ -221,18 +254,32 @@ func parseProfile(r io.Reader) (profile, error) {
 		cfg.dns = append(cfg.dns, ip)
 	}
 	if value, ok := raw.iface["mtu"]; ok {
-		mtu, err := strconv.Atoi(value)
-		if err != nil || mtu < 576 || mtu > 9000 {
-			return cfg, fmt.Errorf("invalid Interface.MTU (expected 576..9000)")
+		mtu, err := parseMTU(value)
+		if err != nil {
+			return cfg, err
 		}
 		cfg.mtu = mtu
 	}
 	keys := make(map[string]bool)
+	allowedOwners := make(map[netip.Prefix]int)
 	for i, rawPeer := range raw.peers {
 		p := peerConfig{endpoint: rawPeer["endpoint"]}
 		p.key, err = decodeKey(rawPeer["publickey"])
 		if err != nil || keys[p.key] {
 			return cfg, fmt.Errorf("Peer[%d]: invalid or duplicate PublicKey", i+1)
+		}
+		if p.key == ownPublic {
+			return cfg, fmt.Errorf("Peer[%d]: PublicKey matches local device", i+1)
+		}
+		publicBytes, _ := hex.DecodeString(p.key)
+		public, err := ecdh.X25519().NewPublicKey(publicBytes)
+		if err != nil {
+			return cfg, fmt.Errorf("Peer[%d]: invalid PublicKey", i+1)
+		}
+		// In particular reject zero and low-order points; they cannot
+		// produce a valid shared secret. Do not retain or log the result.
+		if _, err := private.ECDH(public); err != nil {
+			return cfg, fmt.Errorf("Peer[%d]: unusable PublicKey", i+1)
 		}
 		keys[p.key] = true
 		if _, _, err := endpointParts(p.endpoint); err != nil {
@@ -254,7 +301,12 @@ func parseProfile(r io.Reader) (profile, error) {
 			if err != nil {
 				return cfg, fmt.Errorf("Peer[%d]: invalid AllowedIPs", i+1)
 			}
-			p.fields = append(p.fields, field{"allowed_ip", prefix.Masked().String()})
+			prefix = prefix.Masked()
+			if owner, ok := allowedOwners[prefix]; ok && owner != i+1 {
+				return cfg, fmt.Errorf("Peer[%d]: AllowedIPs duplicates a prefix of Peer[%d]", i+1, owner)
+			}
+			allowedOwners[prefix] = i+1
+			p.fields = append(p.fields, field{"allowed_ip", prefix.String()})
 		}
 		if value, ok := rawPeer["persistentkeepalive"]; ok {
 			if strings.EqualFold(value, "off") {

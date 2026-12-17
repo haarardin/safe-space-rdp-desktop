@@ -16,9 +16,9 @@ type controlDevice interface {
 }
 
 type peerStatus struct {
-	endpoint netip.AddrPort
-	handshake int64
-	rx, tx uint64
+	endpoint               netip.AddrPort
+	handshake, handshakeNS int64
+	rx, tx                 uint64
 }
 
 // The raw UAPI contains secret keys. Extract only the status fields;
@@ -45,6 +45,8 @@ func parseStatus(raw string) map[string]peerStatus {
 			p.endpoint, _ = netip.ParseAddrPort(value)
 		case "last_handshake_time_sec":
 			p.handshake, _ = strconv.ParseInt(value, 10, 64)
+		case "last_handshake_time_nsec":
+			p.handshakeNS, _ = strconv.ParseInt(value, 10, 64)
 		case "rx_bytes":
 			p.rx, _ = strconv.ParseUint(value, 10, 64)
 		case "tx_bytes":
@@ -57,32 +59,63 @@ func parseStatus(raw string) map[string]peerStatus {
 
 const staleHandshake = 180 * time.Second
 
-func refreshPeers(ctx context.Context, dev controlDevice, cfg profile, lookup lookupIP, now time.Time) {
+// A configured AWG rekey interval can exceed staleHandshake. Recent
+// authenticated receive traffic is a separate sign that the peer is alive.
+func receivedSince(current, previous peerStatus) bool {
+	return current.rx != previous.rx ||
+		current.handshake != previous.handshake ||
+		current.handshakeNS != previous.handshakeNS
+}
+
+func refreshPeers(ctx context.Context, dev controlDevice, cfg profile, lookup lookupIP, now time.Time, previous map[string]peerStatus, start int) (map[string]peerStatus, int) {
 	raw, err := dev.IpcGet()
 	if err != nil {
 		log.Print("Cannot read AWG peer status")
-		return
+		return previous, start
 	}
 	status := parseStatus(raw)
+	n := len(cfg.peers)
+	if n == 0 {
+		return status, 0
+	}
+	start %= n
 	for i, peer := range cfg.peers {
-		if ctx.Err() != nil {
-			return
-		}
 		p, ok := status[peer.key]
 		if !ok {
 			log.Printf("Peer[%d]: status unavailable", i+1)
 			continue
 		}
 		age := "never"
-		stale := true
 		if p.handshake > 0 {
-			elapsed := now.Sub(time.Unix(p.handshake, 0))
-			age = elapsed.Round(time.Second).String()
-			stale = elapsed > staleHandshake
+			age = now.Sub(time.Unix(p.handshake, p.handshakeNS)).Round(time.Second).String()
 		}
 		log.Printf("Peer[%d]: last_handshake=%s rx_bytes=%d tx_bytes=%d", i+1, age, p.rx, p.tx)
+	}
+	for offset := 0; offset < n; offset++ {
+		i := (start + offset) % n
+		if ctx.Err() != nil {
+			// Do not starve later peers when earlier DNS lookups consume
+			// the entire refresh budget; resume here on the next tick.
+			return status, i
+		}
+		peer := cfg.peers[i]
+		p, ok := status[peer.key]
+		if !ok {
+			continue
+		}
+		if p.handshake > 0 && now.Sub(time.Unix(p.handshake, p.handshakeNS)) <= staleHandshake {
+			continue
+		}
+		if old, ok := previous[peer.key]; ok {
+			if receivedSince(p, old) {
+				continue
+			}
+		} else if p.handshake > 0 || p.rx != 0 {
+			// Establish a baseline before changing an already-used peer.
+			continue
+		}
 		host, _, err := endpointParts(peer.endpoint)
-		if err != nil || !stale {
+		if err != nil {
 			continue
 		}
 		if _, err := netip.ParseAddr(host); err == nil {
@@ -97,8 +130,23 @@ func refreshPeers(ctx context.Context, dev controlDevice, cfg profile, lookup lo
 		if !next.IsValid() || next == p.endpoint || ctx.Err() != nil {
 			continue
 		}
-		// Update only this existing peer's Endpoint, never its keys or
-		// AllowedIPs. The old route is not replaced by a direct TCP path.
+		// DNS can take seconds. Re-read state so we don't overwrite a
+		// recovered peer or an endpoint changed by authenticated roaming.
+		raw, err := dev.IpcGet()
+		if err != nil {
+			log.Printf("Peer[%d]: cannot recheck status; retaining current endpoint", i+1)
+			continue
+		}
+		latest, ok := parseStatus(raw)[peer.key]
+		if !ok || ctx.Err() != nil {
+			continue
+		}
+		status[peer.key] = latest
+		if receivedSince(latest, p) || latest.endpoint != p.endpoint {
+			continue
+		}
+		// The check and the UAPI write are not atomic with the engine's
+		// roaming logic, but the window no longer includes DNS latency.
 		update := fmt.Sprintf("public_key=%s\nupdate_only=true\nendpoint=%s\n", peer.key, next)
 		if err := dev.IpcSet(update); err != nil {
 			log.Printf("Peer[%d]: AWG rejected Endpoint refresh", i+1)
@@ -106,11 +154,14 @@ func refreshPeers(ctx context.Context, dev controlDevice, cfg profile, lookup lo
 		}
 		log.Printf("Peer[%d]: updated numeric Endpoint after stale/missing handshake", i+1)
 	}
+	return status, (start + 1) % n
 }
 
 func monitor(ctx context.Context, dev controlDevice, cfg profile, lookup lookupIP, stats *socksStats) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	var previous map[string]peerStatus
+	start := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -118,7 +169,7 @@ func monitor(ctx context.Context, dev controlDevice, cfg profile, lookup lookupI
 		case now := <-ticker.C:
 			log.Printf("SOCKS CONNECT attempts=%d dial_failures=%d", stats.attempts.Load(), stats.failures.Load())
 			refreshCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			refreshPeers(refreshCtx, dev, cfg, lookup, now)
+			previous, start = refreshPeers(refreshCtx, dev, cfg, lookup, now, previous, start)
 			cancel()
 		}
 	}

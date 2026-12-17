@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -86,10 +87,16 @@ func nextEndpoint(current netip.AddrPort, candidates []netip.AddrPort) netip.Add
 	if len(candidates) == 0 {
 		return current
 	}
-	for i, candidate := range candidates {
+	// DNS can reorder answers on every lookup. Stable failover order
+	// avoids repeatedly choosing the same small subset of candidates.
+	ordered := slices.Clone(candidates)
+	slices.SortFunc(ordered, func(a, b netip.AddrPort) int {
+		return a.Compare(b)
+	})
+	for i, candidate := range ordered {
 		if candidate == current {
-			return candidates[(i+1)%len(candidates)]
+			return ordered[(i+1)%len(ordered)]
 		}
 	}
-	return candidates[0]
+	return ordered[0]
 }

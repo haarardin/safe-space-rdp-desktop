@@ -83,8 +83,10 @@ parameters and keys. For a .vpn export containing a vpn:// share URI, save
 it and set VPN_CONFIG accordingly. The bundled Safe Space adapter uses the
 pinned official AmneziaWG Go library and resolves hostname Endpoints via its
 own uplink DNS before establishing the tunnel. It refreshes hostname
-Endpoints on stale/missing handshakes; only IPv4 outer endpoints are
-supported. It never uses bootstrap DNS or a host TCP dialer for client
+Endpoints on stale/missing handshakes when there is no recent receive
+progress, and rechecks the peer before updating the address. Only IPv4
+outer endpoints are supported. Blank optional profile fields are omitted;
+invalid keys or duplicate identical AllowedIPs across peers are rejected. It never uses bootstrap DNS or a host TCP dialer for client
 SOCKS requests. Compatibility with the actual profile/server needs local
 testing. No host VPN or TUN device is needed.
 Do not paste private keys into issues, logs, or chat. Image builds use

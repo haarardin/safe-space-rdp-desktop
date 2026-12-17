@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -23,7 +24,7 @@ import (
 // The public-looking destination exists only in the server's netstack;
 // the test uses no external server, DNS or real VPN credentials.
 func TestUserspaceTunnelSOCKS(t *testing.T) {
-	makeDevice := func(addr netip.Addr) (*device.Device, *netstack.Net, string, uint16) {
+	makeDevice := func(addr netip.Addr) (*device.Device, *netstack.Net, string, string, uint16) {
 		t.Helper()
 		private, err := ecdh.X25519().GenerateKey(rand.Reader)
 		if err != nil {
@@ -51,18 +52,33 @@ func TestUserspaceTunnelSOCKS(t *testing.T) {
 		if port == 0 {
 			t.Fatal("missing loopback test UDP port")
 		}
-		return dev, stack, hex.EncodeToString(private.PublicKey().Bytes()), uint16(port)
+		return dev, stack, base64.StdEncoding.EncodeToString(private.Bytes()), hex.EncodeToString(private.PublicKey().Bytes()), uint16(port)
 	}
-	server, serverStack, serverKey, serverPort := makeDevice(netip.MustParseAddr("8.8.8.8"))
-	client, clientStack, clientKey, clientPort := makeDevice(netip.MustParseAddr("10.77.0.2"))
-	setPeer := func(d *device.Device, key, allowed string, port uint16) {
+	server, serverStack, serverPrivate, serverKey, serverPort := makeDevice(netip.MustParseAddr("8.8.8.8"))
+	client, clientStack, clientPrivate, clientKey, clientPort := makeDevice(netip.MustParseAddr("10.77.0.2"))
+	setPeer := func(d *device.Device, private, addr, key, allowed string, port uint16) {
 		t.Helper()
-		if err := d.IpcSet(fmt.Sprintf("public_key=%s\nendpoint=127.0.0.1:%d\nallowed_ip=%s\n", key, port, allowed)); err != nil {
-			t.Fatal("cannot set loopback test peer")
+		// Exercise the real INI parser and UAPI renderer with a non-default
+		// AWG profile, not just a WireGuard-compatible hand-built UAPI.
+		publicBytes, _ := hex.DecodeString(key)
+		ini := fmt.Sprintf("[Interface]\nPrivateKey=%s\nAddress=%s\nJc=4\nJmin=40\nJmax=70\nS1=16\nS2=16\nS3=16\nS4=16\nH1=12345-12350\nH2=23456-23460\nH3=34567-34570\nH4=45678-45680\nHeaderProtectionKey=%s\n[Peer]\nPublicKey=%s\nEndpoint=fixture.example.test:%d\nAllowedIPs=%s\n", private, addr, base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 32))), base64.StdEncoding.EncodeToString(publicBytes), port, allowed)
+		cfg, err := decodeProfile([]byte(ini))
+		if err != nil {
+			t.Fatal("profile rejected", err)
+		}
+		endpoints, err := resolveEndpoint(context.Background(), cfg.peers[0].endpoint, func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		})
+		if err != nil {
+			t.Fatal("test Endpoint not resolved", err)
+		}
+		ipc, err := cfg.ipc(endpoints)
+		if err != nil || d.IpcSet(ipc) != nil {
+			t.Fatal("cannot set parsed AWG loopback profile")
 		}
 	}
-	setPeer(server, clientKey, "10.77.0.2/32", clientPort)
-	setPeer(client, serverKey, "8.8.8.8/32", serverPort)
+	setPeer(server, serverPrivate, "8.8.8.8/32", clientKey, "10.77.0.2/32", clientPort)
+	setPeer(client, clientPrivate, "10.77.0.2/32", serverKey, "8.8.8.8/32", serverPort)
 
 	ln, err := serverStack.ListenTCPAddrPort(netip.MustParseAddrPort("8.8.8.8:443"))
 	if err != nil {

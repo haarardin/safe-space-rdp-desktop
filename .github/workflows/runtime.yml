@@ -33,6 +33,51 @@ jobs:
               awk '\''$2 == "/" && $4 ~ /(^|,)ro(,|$)/ { ok=1 } END { exit !ok }'\'' /proc/mounts
               echo "PASS: read-only rootfs and mounted secret readable by adapter UID"
             '
+      - name: Verify the bundled adapter starts with a hostname and fails closed
+        run: |
+          profile=$(mktemp)
+          startup=$(mktemp)
+          cleanup_adapter() {
+            make vpn-off || true
+            podman rm -f safe-space-ci-awg-endpoint >/dev/null 2>&1 || true
+            rm -f "$profile" "$startup" config.sh
+          }
+          trap cleanup_adapter EXIT
+          python3 scripts/networks.py ensure safe-space-rdp-vpn-uplink 10.253.90.0/24 outbound
+          # Local DNS alias only, no real VPN server or external DNS service.
+          podman run -d --name safe-space-ci-awg-endpoint \
+            --network safe-space-rdp-vpn-uplink --network-alias ci-awg-endpoint.test \
+            --user 65532:65532 --cap-drop ALL --read-only \
+            --entrypoint /bin/sleep localhost/safe-space-amnezia:local 300
+          # Deliberately fake keys, with no corresponding running peer.
+          {
+            printf '[Interface]\nPrivateKey=%s\nAddress=10.77.0.2/32\nI2=\n' "$(printf '11%.0s' {1..32})"
+            printf '[Peer]\nPublicKey=%s\nEndpoint=ci-awg-endpoint.test:51820\nAllowedIPs=0.0.0.0/0\n' "$(printf '22%.0s' {1..32})"
+          } > "$profile"
+          cp config.example.sh config.sh
+          printf '\nEGRESS_MODE=vpn\nVPN_CONFIG=%q\n' "$profile" >> config.sh
+          make egress-vpn
+          podman inspect -f '{{.State.Running}}' safe-space-vpn | grep -Fx true
+          podman logs safe-space-vpn 2>&1 | grep -F 'Endpoint resolved to numeric IPv4'
+          podman logs safe-space-vpn 2>&1 | grep -F 'SOCKS5 proxy listening'
+          # The live bundled adapter must not escape to the host TCP stack
+          # when a syntactically valid VPN profile cannot handshake.
+          response=$(printf 'CONNECT 8.8.8.8:443 HTTP/1.1\r\nHost: 8.8.8.8:443\r\nConnection: close\r\n\r\n' | timeout 30s podman exec -i safe-space-egress nc -w 25 10.253.87.10 3128)
+          printf '%s\n' "$response" | grep -F 'HTTP/1.1 502'
+          make vpn-off
+          # Bad profiles must fail startup and show diagnostics before rollback.
+          printf '\nUnsupportedField=bad\n' >> "$profile"
+          if make egress-vpn >"$startup" 2>&1; then
+            cat "$startup"
+            echo "Invalid VPN profile unexpectedly started"
+            exit 1
+          fi
+          cat "$startup"
+          grep -F 'unsupported configuration field' "$startup"
+          if podman container exists safe-space-vpn || podman container exists safe-space-egress; then
+            echo "VPN startup did not roll back"
+            exit 1
+          fi
       - name: Start desktop and test direct mode
         run: |
           printf '%s\n' 'CI-temporary-password-123!' 'CI-temporary-password-123!' | make password

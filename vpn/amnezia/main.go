@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -49,12 +50,18 @@ func run(ctx context.Context, path string, addr netip.AddrPort) error {
 		candidates, err := resolveEndpoint(bootstrap, peer.endpoint, lookup)
 		if err != nil {
 			cancel()
+			if ctx.Err() != nil {
+				return nil
+			}
 			return fmt.Errorf("Peer[%d]: %w", i+1, err)
 		}
 		endpoints[i] = candidates[0]
 		log.Printf("Peer[%d]: Endpoint resolved to numeric IPv4", i+1)
 	}
 	cancel()
+	if ctx.Err() != nil {
+		return nil
+	}
 	ipc, err := cfg.ipc(endpoints)
 	if err != nil {
 		return err
@@ -68,7 +75,21 @@ func run(ctx context.Context, path string, addr netip.AddrPort) error {
 	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
 	defer dev.Close()
 	if err := dev.IpcSet(ipc); err != nil {
+		var ipcErr *device.IPCError
+		if errors.As(err, &ipcErr) {
+			return fmt.Errorf("AWG rejected protocol configuration (IPC code %d); verify profile parameters and version", ipcErr.ErrorCode())
+		}
 		return fmt.Errorf("AWG rejected protocol configuration; verify profile parameters and version")
+	}
+	raw, err := dev.IpcGet()
+	if err != nil {
+		return fmt.Errorf("cannot verify configured AWG peers")
+	}
+	peers := parseStatus(raw)
+	for i, peer := range cfg.peers {
+		if _, ok := peers[peer.key]; !ok {
+			return fmt.Errorf("AWG did not install Peer[%d]", i+1)
+		}
 	}
 	if err := dev.Up(); err != nil {
 		return fmt.Errorf("cannot bring up userspace AWG device")
