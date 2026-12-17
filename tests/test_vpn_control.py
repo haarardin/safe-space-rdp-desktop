@@ -67,6 +67,20 @@ egress vpn
         self.assertEqual(r.returncode, 42, r.stderr)
         self.assertEqual(r.stdout.splitlines(), ["remove proxy", "remove vpn"] * 2)
 
+    def test_invalid_mtu_rejected_before_removing_live_routes(self):
+        for value in ("575", "9001", "invalid", "01000"):
+            with self.subTest(value=value):
+                r = self.shell(f"""
+PROXY=proxy VPN=vpn VPN_PROVIDER=amnezia VPN_MTU_OVERRIDE={value}
+validate_mode() {{ return 0; }}
+quiesce_remove() {{ echo "remove $1"; }}
+die() {{ echo "$*" >&2; exit 1; }}
+egress vpn
+""")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("Invalid VPN_MTU_OVERRIDE", r.stderr)
+                self.assertNotIn("remove", r.stdout)
+
     def test_status_distinguishes_stopped_containers(self):
         r = self.shell("""
 PROXY=proxy VPN=vpn
@@ -211,3 +225,4 @@ wait_bundled_vpn
         self.assertIn('validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK"', script)
         self.assertIn('opts+=(--network "$UPLINK")', script)
         self.assertNotIn('validate_attachment "$VPN" "$TRANSIT" "$UPLINK"', script)
+

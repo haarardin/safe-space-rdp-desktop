@@ -11,7 +11,7 @@ effective_egress_mode() {
         die "Fill only one of VPN_SPLIT_CIDRS or DIRECT_SPLIT_CIDRS"
     fi
     if (( ${#VPN_SPLIT_CIDRS[@]} || ${#DIRECT_SPLIT_CIDRS[@]} )); then
-        python3 scripts/split-config.py "${VPN_SPLIT_CIDRS[*]}" "${DIRECT_SPLIT_CIDRS[*]}" "${VPN_SPLIT_PROBE:-}" "${DIRECT_SPLIT_PROBE:-}" "$VPN_SPLIT_TLS_NAME" "$DIRECT_SPLIT_TLS_NAME" || return 1
+        python3 scripts/split-config.py "${VPN_SPLIT_CIDRS[*]}" "${DIRECT_SPLIT_CIDRS[*]}" "${VPN_SPLIT_PROBE:-}" "${DIRECT_SPLIT_PROBE:-}" "${VPN_SPLIT_TLS_NAME:-}" "${DIRECT_SPLIT_TLS_NAME:-}" || return 1
         printf '%s\n' split
     else
         printf '%s\n' vpn
@@ -47,7 +47,7 @@ egress() (
     local mode=$1 blocked
     validate_mode "$mode"
     if [[ $mode == vpn || $mode == split ]]; then
-        if [[ -n "$VPN_MTU_OVERRIDE" ]]; then
+        if [[ -n ${VPN_MTU_OVERRIDE:-} ]]; then
             [[ "$VPN_PROVIDER" == amnezia ]] || die "VPN_MTU_OVERRIDE is only supported by the bundled adapter"
             [[ "$VPN_MTU_OVERRIDE" =~ ^[1-9][0-9]{2,3}$ ]] &&
                 (( VPN_MTU_OVERRIDE >= 576 && VPN_MTU_OVERRIDE <= 9000 )) || die "Invalid VPN_MTU_OVERRIDE (576..9000)"
@@ -267,7 +267,7 @@ validate_split_runtime() {
         grep -Fxq "DIRECT_SPLIT_CIDRS=${DIRECT_SPLIT_CIDRS[*]}" <<<"$actual" &&
         grep -Fxq "VPN_SPLIT_PROBE=$VPN_SPLIT_PROBE" <<<"$actual" &&
         grep -Fxq "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE" <<<"$actual" &&
-        grep -Fxq "VPN_SPLIT_TLS_NAME=$VPN_SPLIT_TLS_NAME" <<<"$actual" &&
-        grep -Fxq "DIRECT_SPLIT_TLS_NAME=$DIRECT_SPLIT_TLS_NAME" <<<"$actual" ||
+        grep -Fxq "VPN_SPLIT_TLS_NAME=${VPN_SPLIT_TLS_NAME:-}" <<<"$actual" &&
+        grep -Fxq "DIRECT_SPLIT_TLS_NAME=${DIRECT_SPLIT_TLS_NAME:-}" <<<"$actual" ||
         die "Runtime split policy differs from config.sh; apply make vpn-on first"
 }
