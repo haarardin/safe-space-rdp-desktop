@@ -18,6 +18,16 @@ jobs:
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
       - name: Build actual images
         run: make build-egress build-desktop vpn-build
+      - name: Verify installed desktop package manifests
+        run: |
+          mapfile -t packages < <(sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//; /^[[:space:]]*$/d' packages/base.txt packages/extra.txt)
+          podman run --rm --network none --read-only --user dev --cap-drop ALL \
+            --security-opt no-new-privileges --entrypoint /bin/sh localhost/safe-space-rdp-desktop:local \
+            -ec 'format=$1; shift
+              for package do
+                test "$(dpkg-query -W -f="$format" "$package")" = installed ||
+                  { echo "Package missing or not installed: $package" >&2; exit 1; }
+              done' sh '${db:Status-Status}' "${packages[@]}"
       - name: Verify real adapter secret mount with read-only rootfs and runc
         run: |
           secret=safe-space-ci-mount-test
@@ -86,6 +96,7 @@ jobs:
           printf '\nEGRESS_MODE=direct\n' >> config.sh
           make up
           make check CHECK_MODE=direct
+          podman exec --user dev safe-space-rdp-desktop cat /etc/chromium/policies/managed/safe-space.json | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["ProxySettings"]["ProxyMode"]=="fixed_servers"; assert p["ProxySettings"]["ProxyServer"]=="http://10.253.87.10:3128"; assert p["QuicAllowed"] is False'
           python3 scripts/dns-isolation.py safe-space-rdp-desktop safe-space-rdp-internal
           podman exec --user dev safe-space-rdp-desktop touch /home/dev/ci-persistence /workspace/ci-persistence
       - name: Test RDP relay reload with multiple CIDRs

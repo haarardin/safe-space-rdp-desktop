@@ -16,6 +16,13 @@ printf 'HTTP_PROXY="%s"\nHTTPS_PROXY="%s"\nhttp_proxy="%s"\nhttps_proxy="%s"\nNO
     "$proxy" "$proxy" "$proxy" "$proxy" "${NO_PROXY:-localhost,127.0.0.1}" "${NO_PROXY:-localhost,127.0.0.1}" >/etc/environment
 mkdir -p /etc/firefox/policies
 printf '{"policies":{"Proxy":{"Mode":"manual","HTTPProxy":"%s:3128","SSLProxy":"%s:3128","Passthrough":"localhost,127.0.0.1,::1","Locked":true},"DisableFirefoxStudies":true}}\n' "$SAFE_PROXY_IP" "$SAFE_PROXY_IP" >/etc/firefox/policies/policies.json
+# Chromium's desktop proxy discovery is not guaranteed to use shell env.
+# Keep the same filtered proxy for HTTP and HTTPS; do not disable its sandbox.
+if command -v chromium >/dev/null 2>&1; then
+    install -d -m 0755 /etc/chromium/policies/managed
+    printf '{"ProxySettings":{"ProxyMode":"fixed_servers","ProxyServer":"http://%s:3128","ProxyBypassList":"localhost,127.0.0.1,[::1]"},"QuicAllowed":false}\n' "$SAFE_PROXY_IP" >/etc/chromium/policies/managed/safe-space.json
+    chmod 0644 /etc/chromium/policies/managed/safe-space.json
+fi
 uid=$(id -u dev)
 gid=$(id -g dev)
 # Never recursively chown a host bind mount.
