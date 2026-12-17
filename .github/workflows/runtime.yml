@@ -55,11 +55,12 @@ jobs:
             printf '[Peer]\nPublicKey=%s\nEndpoint=ci-awg-endpoint.test:51820\nAllowedIPs=0.0.0.0/0\n' "$(printf '22%.0s' {1..32})"
           } > "$profile"
           cp config.example.sh config.sh
-          printf '\nEGRESS_MODE=vpn\nVPN_CONFIG=%q\n' "$profile" >> config.sh
+          printf '\nEGRESS_MODE=vpn\nVPN_CONFIG=%q\nVPN_MTU_OVERRIDE=1100\n' "$profile" >> config.sh
           make egress-vpn
           podman inspect -f '{{.State.Running}}' safe-space-vpn | grep -Fx true
           podman logs safe-space-vpn 2>&1 | grep -F 'Endpoint resolved to numeric IPv4'
           podman logs safe-space-vpn 2>&1 | grep -F 'SOCKS5 proxy listening'
+          podman logs safe-space-vpn 2>&1 | grep -F 'mtu=1100)'
           # The live bundled adapter must not escape to the host TCP stack
           # when a syntactically valid VPN profile cannot handshake.
           response=$(printf 'CONNECT 8.8.8.8:443 HTTP/1.1\r\nHost: 8.8.8.8:443\r\nConnection: close\r\n\r\n' | timeout 30s podman exec -i safe-space-egress nc -w 25 10.253.87.10 3128)
@@ -138,6 +139,7 @@ jobs:
           podman inspect -f '{{.State.Running}}' safe-space-vpn | grep -Fx true
           python3 scripts/connect-probe.py 10.253.87.10 8.8.8.8:443 502
           python3 scripts/connect-probe.py 10.253.87.10 1.1.1.1:443 200
+          python3 scripts/split-health.py 10.253.87.10 1.1.1.1:443 ""
           podman inspect -f '{{json .NetworkSettings.Networks}}' safe-space-vpn | python3 -c 'import json,sys; assert set(json.load(sys.stdin))=={"safe-space-rdp-transit","safe-space-rdp-vpn-uplink"}'
           podman stop safe-space-vpn
           python3 scripts/split-topology.py safe-space-egress safe-space-rdp-uplink 1.1.1.1:443

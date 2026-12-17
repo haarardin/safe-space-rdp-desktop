@@ -176,6 +176,20 @@ func splitValues(s string) []string {
 	return parts
 }
 
+// A smaller MTU is useful for IPv4 paths with additional AWG/transport
+// overhead. Do not edit the profile or accept an invalid override.
+func (cfg *profile) overrideMTU(value string) error {
+	if value == "" {
+		return nil
+	}
+	mtu, err := parseMTU(value)
+	if err != nil {
+		return fmt.Errorf("invalid VPN_MTU_OVERRIDE (expected 576..9000)")
+	}
+	cfg.mtu = mtu
+	return nil
+}
+
 func parseMTU(value string) (int, error) {
 	mtu, err := strconv.Atoi(value)
 	if err != nil || mtu < 576 || mtu > 9000 {

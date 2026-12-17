@@ -2,6 +2,14 @@ package main
 
 import (
 	"context"
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"math/big"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
@@ -30,7 +38,7 @@ func TestUserspaceTunnelSOCKS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tun, stack, err := netstack.CreateNetTUN([]netip.Addr{addr}, nil, 1420)
+		tun, stack, err := netstack.CreateNetTUN([]netip.Addr{addr}, nil, 1100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,7 +69,7 @@ func TestUserspaceTunnelSOCKS(t *testing.T) {
 		// Exercise the real INI parser and UAPI renderer with a non-default
 		// AWG profile, not just a WireGuard-compatible hand-built UAPI.
 		publicBytes, _ := hex.DecodeString(key)
-		ini := fmt.Sprintf("[Interface]\nPrivateKey=%s\nAddress=%s\nJc=4\nJmin=40\nJmax=70\nS1=16\nS2=16\nS3=16\nS4=16\nH1=12345-12350\nH2=23456-23460\nH3=34567-34570\nH4=45678-45680\nHeaderProtectionKey=%s\n[Peer]\nPublicKey=%s\nEndpoint=fixture.example.test:%d\nAllowedIPs=%s\n", private, addr, base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 32))), base64.StdEncoding.EncodeToString(publicBytes), port, allowed)
+		ini := fmt.Sprintf("[Interface]\nPrivateKey=%s\nAddress=%s\nMTU=1100\nJc=4\nJmin=40\nJmax=70\nS1=16\nS2=16\nS3=16\nS4=16\nH1=12345-12350\nH2=23456-23460\nH3=34567-34570\nH4=45678-45680\nHeaderProtectionKey=%s\n[Peer]\nPublicKey=%s\nEndpoint=fixture.example.test:%d\nAllowedIPs=%s\n", private, addr, base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 32))), base64.StdEncoding.EncodeToString(publicBytes), port, allowed)
 		cfg, err := decodeProfile([]byte(ini))
 		if err != nil {
 			t.Fatal("profile rejected", err)
@@ -85,41 +93,65 @@ func TestUserspaceTunnelSOCKS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		c, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(15*time.Second))
-		var msg [5]byte
-		if _, err := io.ReadFull(c, msg[:]); err == nil {
-			c.Write(msg[:])
-		}
-	}()
-	defer func() {
-		ln.Close()
-		<-done
-	}()
-	c, stats := socksClient(t, func(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
-		return clientStack.DialContextTCPAddrPort(ctx, dst)
-	})
-	c.SetDeadline(time.Now().Add(15*time.Second))
-	exchange(t, c, []byte{5, 1, 0}, 2)
-	if r := exchange(t, c, []byte{5, 1, 0, 1, 8, 8, 8, 8, 1, 187}, 10); r[1] != 0 {
-		t.Fatal("official userspace tunnel did not connect")
+	// Larger certificate chain/records plus bidirectional data verify the
+	// same userspace transport used by HTTPS, at the conservative MTU.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil { t.Fatal(err) }
+	certTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName:"fixture.example.test"},
+		DNSNames: []string{"fixture.example.test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid:true, IsCA:true,
+		ExtraExtensions: []pkix.Extension{{Id:asn1.ObjectIdentifier{1,2,3,4,5},Value:bytes.Repeat([]byte{0x42},4096)}},
 	}
-	if r := exchange(t, c, []byte("hello"), 5); string(r) != "hello" {
-		t.Fatal("tunneled TCP data not returned")
+	der, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
+	if err != nil { t.Fatal(err) }
+	cert, err := x509.ParseCertificate(der)
+	if err != nil { t.Fatal(err) }
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	payload := bytes.Repeat([]byte("awg-segmented-tls"), 32768)
+	for _, version := range []uint16{tls.VersionTLS12,tls.VersionTLS13} {
+		serverErr := make(chan error,1)
+		go func(){
+			c, err := ln.Accept()
+			if err != nil {serverErr<-err;return}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(30*time.Second))
+			tlsConn:=tls.Server(c,&tls.Config{Certificates:[]tls.Certificate{{Certificate:[][]byte{der},PrivateKey:key}},MinVersion:version,MaxVersion:version})
+			defer tlsConn.Close()
+			data:=make([]byte,len(payload))
+			if _,err=io.ReadFull(tlsConn,data);err==nil {
+				if !bytes.Equal(data,payload){serverErr<-fmt.Errorf("upload differs");return}
+				err=writeAll(tlsConn,data)
+			}
+			serverErr<-err
+		}()
+		c, stats := socksClient(t, func(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+			return clientStack.DialContextTCPAddrPort(ctx, dst)
+		})
+		c.SetDeadline(time.Now().Add(30*time.Second))
+		exchange(t,c,[]byte{5,1,0},2)
+		if r:=exchange(t,c,[]byte{5,1,0,1,8,8,8,8,1,187},10);r[1]!=0{
+			t.Fatal("official userspace tunnel did not connect")
+		}
+		tlsConn:=tls.Client(c,&tls.Config{RootCAs:roots,ServerName:"fixture.example.test",MinVersion:version,MaxVersion:version})
+		if err:=tlsConn.Handshake();err!=nil{t.Fatalf("TLS %x handshake: %v",version,err)}
+		if err:=writeAll(tlsConn,payload);err!=nil{t.Fatal(err)}
+		got:=make([]byte,len(payload))
+		if _,err:=io.ReadFull(tlsConn,got);err!=nil||!bytes.Equal(got,payload){t.Fatalf("TLS %x echo: %v",version,err)}
+		tlsConn.Close()
+		if err:=<-serverErr;err!=nil{t.Fatal(err)}
+		if stats.failures.Load()!=0{t.Fatal("SOCKS dial failure")}
 	}
 	raw, err := client.IpcGet()
 	if err != nil {
 		t.Fatal("cannot read handshake")
 	}
 	state := parseStatus(raw)[serverKey]
-	if state.handshake <= 0 || state.rx == 0 || state.tx == 0 || stats.failures.Load() != 0 {
+	if state.handshake <= 0 || state.rx == 0 || state.tx == 0 {
 		t.Fatal("missing real handshake or traffic statistics")
 	}
 }

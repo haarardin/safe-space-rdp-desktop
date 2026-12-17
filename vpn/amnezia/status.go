@@ -167,7 +167,10 @@ func monitor(ctx context.Context, dev controlDevice, cfg profile, lookup lookupI
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			log.Printf("SOCKS CONNECT attempts=%d dial_failures=%d", stats.attempts.Load(), stats.failures.Load())
+			log.Printf("SOCKS CONNECT attempts=%d dial_failures=%d rejected=%d active=%d tx_bytes=%d rx_bytes=%d relay_errors=%d idle_expired=%d lifetime_expired=%d",
+				stats.attempts.Load(), stats.failures.Load(), stats.rejected.Load(), stats.relay.active.Load(),
+				stats.relay.sent.Load(), stats.relay.received.Load(), stats.relay.errors.Load(),
+				stats.relay.idleExpired.Load(), stats.relay.lifetimeExpired.Load())
 			refreshCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			previous, start = refreshPeers(refreshCtx, dev, cfg, lookup, now, previous, start)
 			cancel()

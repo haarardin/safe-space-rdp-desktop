@@ -16,17 +16,20 @@ if grep -Fxq 'MODE=split' <<<"$actual"; then
     [[ -n "$protected" && -n "$direct" ]] || { echo "Configure both split probes before check-vpn" >&2; exit 1; }
     python3 scripts/split-topology.py safe-space-egress "$uplink" "$direct"
     probe(){ python3 scripts/connect-probe.py "$1" "$2" "$3"; }
-    probe "$1" "$protected" 200
-    probe "$1" "$direct" 200
+    protected_tls=$(sed -n 's/^VPN_SPLIT_TLS_NAME=//p' <<<"$actual")
+    direct_tls=$(sed -n 's/^DIRECT_SPLIT_TLS_NAME=//p' <<<"$actual")
+    healthy(){ python3 scripts/split-health.py "$1" "$2" "$3"; }
+    healthy "$1" "$protected" "$protected_tls"
+    healthy "$1" "$direct" "$direct_tls"
     trap 'podman start "$vpn" >/dev/null' EXIT
     podman stop "$vpn" >/dev/null
     python3 scripts/split-topology.py safe-space-egress "$uplink" "$direct"
     probe "$1" "$protected" 502
-    probe "$1" "$direct" 200
+    healthy "$1" "$direct" "$direct_tls"
     podman start "$vpn" >/dev/null
     trap - EXIT
     for ((i=0;i<6;i++)); do
-        if probe "$1" "$protected" 200 && probe "$1" "$direct" 200; then
+        if healthy "$1" "$protected" "$protected_tls" && healthy "$1" "$direct" "$direct_tls"; then
             echo "PASS: split VPN interruption and recovery; direct route remained available"
             exit 0
         fi

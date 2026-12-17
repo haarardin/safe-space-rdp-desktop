@@ -74,8 +74,8 @@ if [[ $MODE != offline ]]; then
         direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
         python3 scripts/split-topology.py safe-space-egress "$UPLINK" "${direct:-1.1.1.1:443}"
         if [[ -n "$protected" && -n "$direct" ]]; then
-            python3 scripts/connect-probe.py "$PROXY_IP" "$protected" 200
-            python3 scripts/connect-probe.py "$PROXY_IP" "$direct" 200
+            python3 scripts/split-health.py "$PROXY_IP" "$protected" "$(sed -n 's/^VPN_SPLIT_TLS_NAME=//p' <<<"$actual")"
+            python3 scripts/split-health.py "$PROXY_IP" "$direct" "$(sed -n 's/^DIRECT_SPLIT_TLS_NAME=//p' <<<"$actual")"
         else
             echo "SKIP: per-route split TCP probes not configured"
         fi

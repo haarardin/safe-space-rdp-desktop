@@ -16,7 +16,9 @@ import (
 type tunnelDial func(context.Context, netip.AddrPort) (net.Conn, error)
 
 type socksStats struct {
-	attempts, failures atomic.Uint64
+	attempts, failures, rejected atomic.Uint64
+	options vpnOptions
+	relay relayStats
 }
 
 // Defense in depth: the egress proxy also checks the host route/block
@@ -70,7 +72,11 @@ func serveSOCKS(ctx context.Context, ln net.Listener, dial tunnelDial, stats *so
 		stop()
 		workers.Wait()
 	}()
-	slots := make(chan struct{}, 128)
+	options := stats.options
+	if options.maxConnections == 0 {
+		options = defaultVPNOptions()
+	}
+	slots := make(chan struct{}, options.maxConnections)
 	for {
 		client, err := ln.Accept()
 		if err != nil {
@@ -88,12 +94,17 @@ func serveSOCKS(ctx context.Context, ln net.Listener, dial tunnelDial, stats *so
 				handleSOCKS(ctx, c, dial, stats)
 			}(client)
 		default:
+			stats.rejected.Add(1)
 			client.Close()
 		}
 	}
 }
 
 func handleSOCKS(ctx context.Context, client net.Conn, dial tunnelDial, stats *socksStats) {
+	options := stats.options
+	if options.maxConnections == 0 {
+		options = defaultVPNOptions()
+	}
 	defer client.Close()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
@@ -143,10 +154,10 @@ func handleSOCKS(ctx context.Context, client net.Conn, dial tunnelDial, stats *s
 	stats.attempts.Add(1)
 	// Bound both the dial and the reply so the 20s outer SOCKS timeout
 	// can receive a negative result rather than wait for a long handshake.
-	if client.SetDeadline(time.Now().Add(17*time.Second)) != nil {
+	if client.SetDeadline(time.Now().Add(options.connectTimeout+2*time.Second)) != nil {
 		return
 	}
-	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	dialCtx, cancel := context.WithTimeout(ctx, options.connectTimeout)
 	upstream, err := dial(dialCtx, dst)
 	cancel()
 	if err != nil {
@@ -160,31 +171,5 @@ func handleSOCKS(ctx context.Context, client net.Conn, dial tunnelDial, stats *s
 	if reply(client, 0) != nil {
 		return
 	}
-	deadline := time.Now().Add(12*time.Hour)
-	if client.SetDeadline(deadline) != nil || upstream.SetDeadline(deadline) != nil {
-		return
-	}
-	relay(client, upstream)
-}
-
-// Preserve TCP half-close, but terminate both sides on a copy failure.
-func relay(a, b net.Conn) {
-	done := make(chan struct{})
-	copyHalf := func(dst, src net.Conn) {
-		if _, err := io.Copy(dst, src); err == nil {
-			if half, ok := dst.(interface{ CloseWrite() error }); ok {
-				if half.CloseWrite() == nil {
-					return
-				}
-			}
-		}
-		a.Close()
-		b.Close()
-	}
-	go func() {
-		defer close(done)
-		copyHalf(a, b)
-	}()
-	copyHalf(b, a)
-	<-done
+	relayTCP(ctx, client, upstream, client, options.idleTimeout, options.lifetime, &stats.relay)
 }

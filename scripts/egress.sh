@@ -11,7 +11,7 @@ effective_egress_mode() {
         die "Fill only one of VPN_SPLIT_CIDRS or DIRECT_SPLIT_CIDRS"
     fi
     if (( ${#VPN_SPLIT_CIDRS[@]} || ${#DIRECT_SPLIT_CIDRS[@]} )); then
-        python3 scripts/split-config.py "${VPN_SPLIT_CIDRS[*]}" "${DIRECT_SPLIT_CIDRS[*]}" "${VPN_SPLIT_PROBE:-}" "${DIRECT_SPLIT_PROBE:-}" || return 1
+        python3 scripts/split-config.py "${VPN_SPLIT_CIDRS[*]}" "${DIRECT_SPLIT_CIDRS[*]}" "${VPN_SPLIT_PROBE:-}" "${DIRECT_SPLIT_PROBE:-}" "$VPN_SPLIT_TLS_NAME" "$DIRECT_SPLIT_TLS_NAME" || return 1
         printf '%s\n' split
     else
         printf '%s\n' vpn
@@ -46,6 +46,13 @@ egress_shutdown() {
 egress() (
     local mode=$1 blocked
     validate_mode "$mode"
+    if [[ $mode == vpn || $mode == split ]]; then
+        if [[ -n "$VPN_MTU_OVERRIDE" ]]; then
+            [[ "$VPN_PROVIDER" == amnezia ]] || die "VPN_MTU_OVERRIDE is only supported by the bundled adapter"
+            [[ "$VPN_MTU_OVERRIDE" =~ ^[1-9][0-9]{2,3}$ ]] &&
+                (( VPN_MTU_OVERRIDE >= 576 && VPN_MTU_OVERRIDE <= 9000 )) || die "Invalid VPN_MTU_OVERRIDE (576..9000)"
+        fi
+    fi
     # Remove old route first. A failed switch never restores direct egress.
     egress_shutdown || die "Egress cleanup failed; inspect container state before proceeding"
     [[ $mode != offline ]] || { echo "Offline: no egress gateway"; return; }
@@ -68,7 +75,11 @@ egress() (
     blocked=$(python3 scripts/networks.py blocks "${EXTRA_BLOCK_CIDRS[@]}")
     local opts=(--network "$NETWORK:ip=$PROXY_IP")
     local vars=(-e "MODE=$mode" -e "LISTEN=$PROXY_IP:3128" -e "CLIENT_SUBNET=$INTERNAL_SUBNET"
-                -e "BLOCK_CIDRS=$blocked" -e "DNS_IP=$DNS_IP")
+                -e "BLOCK_CIDRS=$blocked" -e "DNS_IP=$DNS_IP"
+                -e "PROXY_MAX_CONNECTIONS=$PROXY_MAX_CONNECTIONS" -e "PROXY_CONNECT_TIMEOUT=$PROXY_CONNECT_TIMEOUT"
+                -e "PROXY_IDLE_TIMEOUT=$PROXY_IDLE_TIMEOUT" -e "PROXY_TUNNEL_MAX_LIFETIME=$PROXY_TUNNEL_MAX_LIFETIME"
+                -e "PROXY_MAX_IDLE_CONNECTIONS=$PROXY_MAX_IDLE_CONNECTIONS" -e "PROXY_MAX_IDLE_CONNECTIONS_PER_HOST=$PROXY_MAX_IDLE_CONNECTIONS_PER_HOST"
+                -e "PROXY_KEEPALIVE_TIMEOUT=$PROXY_KEEPALIVE_TIMEOUT" -e "VPN_CONNECT_TIMEOUT=$VPN_CONNECT_TIMEOUT")
     if [[ $mode == vpn || $mode == split ]]; then
         python3 scripts/networks.py ensure "$TRANSIT" "$TRANSIT_SUBNET" internal
         # Never share the direct proxy uplink with the VPN adapter.
@@ -77,7 +88,7 @@ egress() (
         podman image exists "$VPN_IMAGE" || die "Build provider: make vpn-build"
         local args=() arg
         case "$VPN_PROVIDER" in
-            amnezia) args=(-config /etc/safe-space/vpn-config -socks-listen "$VPN_IP:1080" -http-listen "") ;;
+            amnezia) args=(-config /etc/safe-space/vpn-config -socks-listen "$VPN_IP:1080" -http-listen "" -mtu "$VPN_MTU_OVERRIDE") ;;
             custom)
                 for arg in "${VPN_ARGS[@]}"; do
                     arg=${arg//@TRANSIT_IP@/$VPN_IP}
@@ -91,6 +102,8 @@ egress() (
             --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
             --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 \
             --read-only --http-proxy=false --no-hosts \
+            -e "VPN_MAX_CONNECTIONS=$VPN_MAX_CONNECTIONS" -e "VPN_CONNECT_TIMEOUT=$VPN_CONNECT_TIMEOUT" \
+            -e "PROXY_IDLE_TIMEOUT=$PROXY_IDLE_TIMEOUT" -e "PROXY_TUNNEL_MAX_LIFETIME=$PROXY_TUNNEL_MAX_LIFETIME" \
             --secret "$VPN_SECRET,target=/etc/safe-space/vpn-config,uid=65532,gid=65532,mode=0400" \
             "$VPN_IMAGE" "${args[@]}" >/dev/null
         if ! validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK" || ! running "$VPN"; then
@@ -101,7 +114,7 @@ egress() (
         vars+=(-e "SOCKS_UPSTREAM=$VPN_IP:1080" -e "TRANSIT_SUBNET=$TRANSIT_SUBNET")
         if [[ $mode == split ]]; then
             opts+=(--network "$UPLINK")
-            vars+=(-e "VPN_SPLIT_CIDRS=${VPN_SPLIT_CIDRS[*]}" -e "DIRECT_SPLIT_CIDRS=${DIRECT_SPLIT_CIDRS[*]}" -e "VPN_SPLIT_PROBE=$VPN_SPLIT_PROBE" -e "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE")
+            vars+=(-e "VPN_SPLIT_CIDRS=${VPN_SPLIT_CIDRS[*]}" -e "DIRECT_SPLIT_CIDRS=${DIRECT_SPLIT_CIDRS[*]}" -e "VPN_SPLIT_PROBE=$VPN_SPLIT_PROBE" -e "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE" -e "VPN_SPLIT_TLS_NAME=$VPN_SPLIT_TLS_NAME" -e "DIRECT_SPLIT_TLS_NAME=$DIRECT_SPLIT_TLS_NAME")
         fi
     else
         opts+=(--network "$UPLINK")
@@ -165,9 +178,11 @@ vpn_probe() {
         if grep -Eq '^DIRECT_SPLIT_CIDRS=.+$' <<<"$actual"; then echo "Split policy: direct exceptions (default VPN)"; else echo "Split policy: VPN inclusion (default direct)"; fi
         validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
         validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK" || die "Unexpected VPN topology"
-        local protected direct
+        local protected direct protected_tls direct_tls
         protected=$(sed -n 's/^VPN_SPLIT_PROBE=//p' <<<"$actual")
         direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
+        protected_tls=$(sed -n 's/^VPN_SPLIT_TLS_NAME=//p' <<<"$actual")
+        direct_tls=$(sed -n 's/^DIRECT_SPLIT_TLS_NAME=//p' <<<"$actual")
         python3 scripts/split-topology.py "$PROXY" "$UPLINK" "${direct:-1.1.1.1:443}"
         if [[ -z "$protected" && -z "$direct" ]]; then
             after=$(vpn_generation) || die "VPN stopped during probe"
@@ -178,11 +193,11 @@ vpn_probe() {
         for ((i=0;i<4;i++)); do
             after=$(vpn_generation) || die "VPN stopped during probe"
             [[ "$before" == "$after" ]] || die "VPN changed during probe"
-            if python3 scripts/connect-probe.py "$PROXY_IP" "$protected" 200 &&
-                python3 scripts/connect-probe.py "$PROXY_IP" "$direct" 200; then
+            if python3 scripts/split-health.py "$PROXY_IP" "$protected" "$protected_tls" &&
+                python3 scripts/split-health.py "$PROXY_IP" "$direct" "$direct_tls"; then
                 after=$(vpn_generation) || die "VPN stopped during probe"
                 [[ "$before" == "$after" ]] || die "VPN changed during probe"
-                echo "Split VPN and direct TCP probes passed (verify exit routes separately)"
+                echo "Split VPN and direct configured probes passed (verify exit routes separately)"
                 return 0
             fi
             sleep 2
@@ -227,14 +242,14 @@ vpn_status() {
         return 0
     fi
     if grep -Fxq 'MODE=split' <<<"$actual" && ! running "$VPN"; then
-        local direct
+        local direct direct_tls
         direct=$(sed -n 's/^DIRECT_SPLIT_PROBE=//p' <<<"$actual")
         validate_attachment "$PROXY" "$NETWORK" "$TRANSIT" "$UPLINK" || die "Bad split proxy topology"
         python3 scripts/split-topology.py "$PROXY" "$UPLINK" "${direct:-1.1.1.1:443}"
         if [[ -z "$direct" ]]; then
             echo "Split mode degraded: VPN adapter stopped; direct connectivity not tested (no probe)" >&2
-        elif python3 scripts/connect-probe.py "$PROXY_IP" "$direct" 200; then
-            echo "Split mode degraded: VPN adapter stopped; direct numeric path available" >&2
+        elif python3 scripts/split-health.py "$PROXY_IP" "$direct" "$(sed -n 's/^DIRECT_SPLIT_TLS_NAME=//p' <<<"$actual")"; then
+            echo "Split mode degraded: VPN adapter stopped; configured direct path available" >&2
         else
             echo "Split mode degraded: VPN adapter stopped; direct probe also failed" >&2
         fi
@@ -251,6 +266,8 @@ validate_split_runtime() {
         grep -Fxq "VPN_SPLIT_CIDRS=${VPN_SPLIT_CIDRS[*]}" <<<"$actual" &&
         grep -Fxq "DIRECT_SPLIT_CIDRS=${DIRECT_SPLIT_CIDRS[*]}" <<<"$actual" &&
         grep -Fxq "VPN_SPLIT_PROBE=$VPN_SPLIT_PROBE" <<<"$actual" &&
-        grep -Fxq "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE" <<<"$actual" ||
+        grep -Fxq "DIRECT_SPLIT_PROBE=$DIRECT_SPLIT_PROBE" <<<"$actual" &&
+        grep -Fxq "VPN_SPLIT_TLS_NAME=$VPN_SPLIT_TLS_NAME" <<<"$actual" &&
+        grep -Fxq "DIRECT_SPLIT_TLS_NAME=$DIRECT_SPLIT_TLS_NAME" <<<"$actual" ||
         die "Runtime split policy differs from config.sh; apply make vpn-on first"
 }

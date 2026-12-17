@@ -174,7 +174,7 @@ make vpn-status           # report actual mode and connectivity check
 make check
 ```
 
-These targets do not recreate the desktop, alter its mounts, or restart the RDP relay. Active external connections can break. VPN-off deliberately means offline, not direct internet. All-direct internet requires the separate explicit `make egress-direct` command. The switches are runtime-only: `make up` and `make egress` still use EGRESS_MODE in config.sh, so keep EGRESS_MODE=vpn with both split lists empty (or offline) to prevent accidental direct startup. Full VPN status validates topology and HTTPS; split status validates topology and configured numeric TCP probes, or reports that connectivity is unverified when probes are absent. Neither attests the public exit IP. An unsuccessful probe returns nonzero and never switches to direct mode. VPN startup via make up also probes connectivity as configured after starting RDP; a failed probe leaves the desktop available for diagnostics. Connectivity probes release the lifecycle lock so make vpn-off can run while a probe is outstanding; a replaced/stopped generation invalidates probe success. Network setup failures roll back partial egress containers. Shutdown attempts both components even if Podman cleanup fails, reports failure rather than claiming success, and does not require network preflight. Existing config.sh files retain their explicit mode.
+These targets do not recreate the desktop, alter its mounts, or restart the RDP relay. Active external connections can break. VPN-off deliberately means offline, not direct internet. All-direct internet requires the separate explicit `make egress-direct` command. The switches are runtime-only: `make up` and `make egress` still use EGRESS_MODE in config.sh, so keep EGRESS_MODE=vpn with both split lists empty (or offline) to prevent accidental direct startup. Full VPN status validates topology and HTTPS; split status validates topology and configured numeric route probes (verified TLS and an HTTP response for port 443, or a clearly labelled TCP-only probe on other ports without a TLS name), or reports that connectivity is unverified when probes are absent. Neither attests the public exit IP. An unsuccessful probe returns nonzero and never switches to direct mode. VPN startup via make up also probes connectivity as configured after starting RDP; a failed probe leaves the desktop available for diagnostics. Connectivity probes release the lifecycle lock so make vpn-off can run while a probe is outstanding; a replaced/stopped generation invalidates probe success. Network setup failures roll back partial egress containers. Shutdown attempts both components even if Podman cleanup fails, reports failure rather than claiming success, and does not require network preflight. Existing config.sh files retain their explicit mode.
 
 For another VPN implementation set VPN_PROVIDER=custom, VPN_IMAGE to your locally built/reviewed image, and VPN_ARGS to its command args. Tokens @TRANSIT_IP@ and @CONFIG@ are replaced with the adapter transit address and mounted secret path (/etc/safe-space/vpn-config). Custom images must pre-create this empty regular file in a root-owned directory at build time (mode 0400, owner 65532:65532); the real secret is mounted only at runtime. The absolute target avoids runc failures when /run/secrets is read-only. Rebuild the bundled adapter with make vpn-build after updating. The image must run as UID/GID 65532 without capabilities/devices, provide unauthenticated SOCKS5 TCP CONNECT by numeric IPv4 at @TRANSIT_IP@:1080, and never dial forwarded traffic outside its tunnel. Its own endpoint connection is necessarily on the uplink. Other VPN clients requiring TUN or NET_ADMIN are not currently supported by this restricted adapter contract. Changing providers does not require desktop rebuild. No arbitrary Podman options or host sockets are exposed.
 
@@ -331,6 +331,55 @@ allowlists only its necessary build inputs; Git also ignores .config
 directories and .conf/.vpn files. Already tracked secrets must be
 removed and rotated if ever exposed. Never publish VPN credentials.
 
+## Proxy reliability and VPN MTU
+
+For an IPv4 path where small HTTP requests work but TLS or larger transfers
+stall, a lower tunnel MTU can help. The adapter respects the profile MTU
+by default. Set an override in your existing `config.sh` (bundled adapter
+only, 576..9000; not a universal optimal MTU):
+
+```bash
+VPN_MTU_OVERRIDE=1100
+```
+
+This does not change the original secret/profile, its obfuscation fields,
+or the host interface. The effective MTU is reported in the VPN startup log.
+Use `make build-egress vpn-build` after updating code, then `make vpn-on`
+to apply the configuration without recreating the RDP desktop. Existing
+external connections will be interrupted.
+
+Supported tuning defaults (Go duration syntax):
+
+```bash
+PROXY_MAX_CONNECTIONS=256
+PROXY_CONNECT_TIMEOUT=30s
+PROXY_IDLE_TIMEOUT=10m
+PROXY_TUNNEL_MAX_LIFETIME=24h
+PROXY_MAX_IDLE_CONNECTIONS=64
+PROXY_MAX_IDLE_CONNECTIONS_PER_HOST=8
+PROXY_KEEPALIVE_TIMEOUT=60s
+VPN_MAX_CONNECTIONS=384
+VPN_CONNECT_TIMEOUT=20s
+```
+
+The connection limits apply to active requests/tunnels; the VPN has extra
+capacity for TCP DNS. Set VPN_CONNECT_TIMEOUT below PROXY_CONNECT_TIMEOUT
+to leave time for resolution and SOCKS negotiation. The idle timeout is
+refreshed by relay progress in either direction and the lifetime is a hard
+upper bound. Ordinary HTTP uses a bounded keep-alive pool keyed by both the
+original authority and the vetted numeric destination; DNS and ACL/split
+selection are evaluated on every request. CONNECT remains an opaque tunnel
+(no TLS interception). Connection-oriented authentication is not pooled
+when an Authorization header is present. No DNS TTL cache is introduced
+because the standard resolver does not expose record TTLs. The existing
+endpoint monitor still refreshes stale AWG endpoints; failed HTTPS checks
+do not autonomously restart a healthy shared adapter or switch to direct.
+Use `make vpn-status` to check and `make vpn-on` to retry a broken runtime.
+
+Proxy and bundled VPN logs emit aggregate minute counters (active tunnels,
+bytes, errors, rejected requests and timeouts), not visited URLs or
+credentials. The existing fail-closed routing policy is unchanged.
+
 ## List-driven VPN routing
 
 Use `EGRESS_MODE=vpn`. The two mutually exclusive IPv4 CIDR lists determine
@@ -368,8 +417,17 @@ Full VPN: set both lists to `()`. Probe values are ignored in full VPN.
 The default unconfigured installation remains offline until VPN is enabled.
 The two probe endpoints are optional as a pair; if omitted in split mode,
 startup validates topology but does not claim both routes are reachable.
-Configure a reachable numeric IP:port in each route for full acceptance
-tests and `make check-vpn`. Clear or change stale probe settings when
+Configure a reachable numeric IP:port in each route for acceptance
+tests and `make check-vpn`. For port 443 the desktop now checks the
+CONNECT tunnel, TLS certificate and HTTP response (without redirects or
+local DNS). Defaults use `dns.google` for 8.8.8.8/8.8.4.4 and
+`cloudflare-dns.com` for 1.1.1.1/1.0.0.1; other IPs must have a valid
+IP certificate or an explicitly configured certificate name.
+Set `VPN_SPLIT_TLS_NAME` and `DIRECT_SPLIT_TLS_NAME` for custom HTTPS
+endpoints, including nonstandard TLS ports. Non-443 endpoints without a
+TLS name are TCP-only; a successful TCP check is not HTTPS readiness.
+Numeric probes cannot attest the exit IP or DNS resolution; `make check`
+also tests a hostname through the proxy. Clear or change stale probe settings when
 changing lists. Invalid, noncanonical, IPv6 and /0 CIDRs and mismatched probes are rejected before switching. Blocked destinations also fail proxy startup.
 LAN/host/reserved IP blocks override both lists. A hostname with multiple
 permitted IPv4 answers prefers a VPN-routed answer; mixed public/private

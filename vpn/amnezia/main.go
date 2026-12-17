@@ -23,6 +23,7 @@ func main() {
 	listen := flag.String("socks-listen", "", "private transit IPv4 address:1080")
 	// Accept the old bundled adapter's argument, but do not expose HTTP.
 	http := flag.String("http-listen", "", "must be empty")
+	mtu := flag.String("mtu", "", "optional IPv4 tunnel MTU override")
 	flag.Parse()
 	if *path == "" || *http != "" {
 		log.Fatal("config is required; HTTP listener is not supported")
@@ -33,13 +34,20 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *path, addr); err != nil {
+	if err := run(ctx, *path, addr, *mtu); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, path string, addr netip.AddrPort) error {
+func run(ctx context.Context, path string, addr netip.AddrPort, override string) error {
 	cfg, err := readProfile(path)
+	if err != nil {
+		return err
+	}
+	if err := cfg.overrideMTU(override); err != nil {
+		return err
+	}
+	options, err := vpnOptionsFromEnv()
 	if err != nil {
 		return err
 	}
@@ -104,7 +112,7 @@ func run(ctx context.Context, path string, addr netip.AddrPort) error {
 	log.Printf("SOCKS5 proxy listening on %s", ln.Addr())
 	monitorCtx, stopMonitor := context.WithCancel(ctx)
 	monitorDone := make(chan struct{})
-	stats := &socksStats{}
+	stats := &socksStats{options: options}
 	go func() {
 		defer close(monitorDone)
 		monitor(monitorCtx, dev, cfg, lookup, stats)

@@ -305,3 +305,18 @@ func TestEndpointRotationStableAcrossDNSOrder(t *testing.T) {
 		t.Fatal("unstable DNS failover order")
 	}
 }
+
+func TestMTUOverride(t *testing.T) {
+	cfg := profile{mtu: 1280}
+	if err := cfg.overrideMTU(""); err != nil || cfg.mtu != 1280 {
+		t.Fatal("empty override changed profile")
+	}
+	if err := cfg.overrideMTU("1100"); err != nil || cfg.mtu != 1100 {
+		t.Fatal("MTU override did not apply")
+	}
+	for _, raw := range []string{"0", "575", "9001", "invalid"} {
+		if err := cfg.overrideMTU(raw); err == nil || cfg.mtu != 1100 {
+			t.Fatal("invalid override accepted or mutated profile")
+		}
+	}
+}
