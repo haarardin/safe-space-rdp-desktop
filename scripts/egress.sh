@@ -18,6 +18,22 @@ effective_egress_mode() {
     fi
 }
 
+# The bundled adapter can be running while resolving its Endpoint.
+# Check the actual SOCKS listener from the transit-connected proxy.
+wait_bundled_vpn() {
+    local i
+    for ((i=0;i<35;i++)); do
+        running "$VPN" || break
+        running "$PROXY" || break
+        if podman exec "$PROXY" nc -z -w 1 "$VPN_IP" 1080 >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    podman logs --tail 50 "$VPN" >&2 || true
+    return 1
+}
+
 # Stop traffic before attempting removal. A cleanup error must not prevent
 # attempting to stop the other egress component.
 egress_shutdown() {
@@ -78,6 +94,7 @@ egress() (
             --secret "$VPN_SECRET,target=/etc/safe-space/vpn-config,uid=65532,gid=65532,mode=0400" \
             "$VPN_IMAGE" "${args[@]}" >/dev/null
         if ! validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK" || ! running "$VPN"; then
+            if [[ $VPN_PROVIDER == amnezia ]]; then podman logs --tail 50 "$VPN" >&2 || true; fi
             die "Bad VPN adapter topology or startup"
         fi
         opts+=(--network "$TRANSIT")
@@ -113,6 +130,9 @@ egress() (
     if [[ $ready != true ]]; then
         podman logs "$PROXY" >&2 || true
         die "Egress proxy failed to listen"
+    fi
+    if [[ $mode == vpn || $mode == split ]] && [[ $VPN_PROVIDER == amnezia ]]; then
+        wait_bundled_vpn || die "VPN SOCKS listener failed to start (see adapter logs above)"
     fi
     echo "Egress mode: $mode"
     trap - EXIT INT TERM

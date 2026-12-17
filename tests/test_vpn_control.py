@@ -179,6 +179,32 @@ validate_split_runtime
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Runtime split policy differs", r.stderr)
 
+    def test_bundled_vpn_readiness_waits_for_listener(self):
+        r = self.shell("""
+VPN=vpn PROXY=proxy VPN_IP=10.253.88.10
+running() { return 0; }
+sleep() { :; }
+attempts=0
+podman() {
+    [[ $1 == exec ]] || return 1
+    attempts=$((attempts+1))
+    [[ $attempts == 3 ]]
+}
+wait_bundled_vpn
+test "$attempts" = 3
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_bundled_vpn_readiness_reports_logs_if_adapter_exits(self):
+        r = self.shell("""
+VPN=vpn PROXY=proxy VPN_IP=10.253.88.10
+running() { [[ $1 != vpn ]]; }
+podman() { echo "$*"; }
+wait_bundled_vpn
+""")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("logs --tail 50 vpn", r.stderr)
+
     def test_adapter_and_proxy_use_separate_uplinks(self):
         script = (ROOT / "scripts/egress.sh").read_text()
         self.assertIn('--network "$TRANSIT:ip=$VPN_IP" --network "$VPN_UPLINK"', script)

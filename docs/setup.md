@@ -78,11 +78,15 @@ install -m 0600 /path/to/exported/awg.conf "$HOME/.config/safe-space/awg.conf"
 ```
 
 Use a full-tunnel IPv4 profile (AllowedIPs = 0.0.0.0/0 in the peer section)
-with a public numeric Endpoint if possible. Keep the original AmneziaWG
-parameters and keys. For a .vpn export, save it with that extension and set
-VPN_CONFIG accordingly. The third-party adapter accepts .conf and .vpn
-content, but compatibility with the actual protocol/profile/server needs
-local testing. No host VPN or TUN device is needed for this adapter.
+with a public IPv4 or hostname Endpoint. Keep the original AmneziaWG
+parameters and keys. For a .vpn export containing a vpn:// share URI, save
+it and set VPN_CONFIG accordingly. The bundled Safe Space adapter uses the
+pinned official AmneziaWG Go library and resolves hostname Endpoints via its
+own uplink DNS before establishing the tunnel. It refreshes hostname
+Endpoints on stale/missing handshakes; only IPv4 outer endpoints are
+supported. It never uses bootstrap DNS or a host TCP dialer for client
+SOCKS requests. Compatibility with the actual profile/server needs local
+testing. No host VPN or TUN device is needed.
 Do not paste private keys into issues, logs, or chat. Image builds use
 host-trusted build networking; the VPN policy applies at runtime, not to
 image downloads or APT during build.
@@ -376,6 +380,27 @@ journalctl --user -u safe-space-rdp-relay.service --no-pager -n 100
 ```
 
 Only collect logs for containers that exist. Redact secrets before sharing.
+
+### Upgrading from the third-party amnezia-proxy image
+
+Keep config.sh, the original VPN profile and all data. Rebuild only the
+VPN adapter; the image name and Podman secret target are unchanged.
+
+```bash
+make vpn-build
+make egress-vpn
+# If the desktop is not running yet:
+make up
+```
+
+If the desktop is already running, use `make vpn-on` instead of `make up`
+to switch egress without restarting RDP. Startup waits for the bundled SOCKS
+listener and records adapter logs before rollback on startup failures.
+A listening SOCKS proxy alone is not a successful handshake; wait for
+`last_handshake` and RX/TX counters in the logs (reported every minute),
+run `make vpn-status`, verify exit IP/split routes and then `make check-vpn`.
+No external VPN credentials are required by the Go loopback tests.
+
 For network conflicts inspect host routes and Podman networks. For a cleanup
 permission error inspect installed Podman/netavark/passt/AppArmor versions and
 kernel audit messages (see README troubleshooting). Do not reset Podman,

@@ -171,10 +171,13 @@ check-vpn: ## Interrupt VPN and verify no fallback; restart adapter after test
 	lock_lifecycle
 	bash tests/vpn-failure.sh "$$PROXY_IP" "$$NETWORK" "$$TRANSIT" "$$UPLINK" "$$VPN_UPLINK"
 
-test: ## Run static tests without Podman, VPN or RDP
+test: ## Run static and loopback tests without Podman, external VPN or RDP
 	cd "$(ROOT)"
 	for f in config.example.sh scripts/*.sh container/*.sh tests/*.sh; do bash -n "$$f"; done
 	python3 -m unittest discover -s tests -p 'test_*.py'
 	cd egress
 	go test -race ./...
 	go vet ./...
+	cd ../vpn/amnezia
+	go test -mod=readonly -race ./...
+	go vet -mod=readonly ./...

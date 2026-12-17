@@ -1,0 +1,14 @@
+# Never include profiles, credentials or other local files in the build context.
+**
+!Containerfile
+!go.mod
+!go.sum
+!config.go
+!export.go
+!endpoint.go
+!main.go
+!status.go
+!socks.go
+!config_test.go
+!socks_test.go
+!tunnel_test.go

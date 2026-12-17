@@ -40,7 +40,7 @@ DIRECT_SPLIT_CIDRS=(
 # VPN probe must use VPN; direct probe must use direct under selected policy.
 VPN_SPLIT_PROBE=""
 DIRECT_SPLIT_PROBE=""
-# amnezia (experimental bundled adapter) or custom
+# amnezia (bundled official-Go-library userspace adapter) or custom
 VPN_PROVIDER=amnezia
 VPN_CONFIG=./vpn.conf
 VPN_IMAGE=localhost/safe-space-amnezia:local
