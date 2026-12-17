@@ -20,14 +20,9 @@ jobs:
         run: make build-egress build-desktop vpn-build
       - name: Verify installed desktop package manifests
         run: |
-          mapfile -t packages < <(sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//; /^[[:space:]]*$/d' packages/base.txt packages/extra.txt)
           podman run --rm --network none --read-only --user dev --cap-drop ALL \
-            --security-opt no-new-privileges --entrypoint /bin/sh localhost/safe-space-rdp-desktop:local \
-            -ec 'format=$1; shift
-              for package do
-                test "$(dpkg-query -W -f="$format" "$package")" = installed ||
-                  { echo "Package missing or not installed: $package" >&2; exit 1; }
-              done' sh '${db:Status-Status}' "${packages[@]}"
+            --security-opt no-new-privileges --entrypoint /usr/bin/dpkg-query localhost/safe-space-rdp-desktop:local \
+            -W '-f=${db:Status-Status}\t${Package}\t${Provides}\n' | python3 tests/package_manifest.py
       - name: Verify real adapter secret mount with read-only rootfs and runc
         run: |
           secret=safe-space-ci-mount-test
