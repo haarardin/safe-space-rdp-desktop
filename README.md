@@ -132,15 +132,15 @@ make egress-vpn
 
 Switching replaces only the egress containers, not the desktop or RDP session. Existing external connections break when switching. The secure default is offline; select direct explicitly only when intended. The selected EGRESS_MODE in config.sh is used on the next `make up` (or `make egress`). Set it to vpn and clear both lists to retain full VPN startup; VPN-routed destinations never fall back to direct. No automatic container restart is configured.
 
-The Go proxy implements HTTP forwarding and CONNECT for public IPv4 TCP. It denies special-use IPv4, private LAN, CGNAT, link-local and host route destinations; all IPv6 is denied. It resolves DNS over TCP using a public numeric resolver and rejects any mixed public/private A answer, then dials only the validated numeric IP. In full VPN mode both DNS and application connections use SOCKS5. In split mode both are classified by destination IPv4 under the chosen list; no fallback between dialers is implemented. No HTTP proxy environment is inherited by the egress containers. GUI Firefox policy, PAM environment and shell proxy variables are configured; NO_PROXY includes the internal subnet and configured peer aliases; explicitly bypass the proxy for native peer tools as needed. This is intentionally proxy-only egress: arbitrary UDP, QUIC, raw SIP/RTP/STUN/TURN UDP, ICMP and non-proxy-aware applications cannot reach the internet. Native TCP/UDP between trusted internal peers is still possible. A separate routed VPN mode for general IP/UDP traffic is not implemented.
+The Go proxy implements HTTP forwarding and CONNECT for public IPv4 TCP. It denies special-use IPv4, private LAN, CGNAT, link-local and host route destinations; all IPv6 is denied. It resolves DNS over TCP using a public numeric resolver and rejects any mixed public/private A answer, then dials only the validated numeric IP. In full VPN mode both DNS and application connections use SOCKS5. In split mode both are classified by destination IPv4 under the chosen list; no fallback between dialers is implemented. No HTTP proxy environment is inherited by the egress containers. GUI Firefox and Chromium managed proxy policies, PAM environment and shell proxy variables are configured; NO_PROXY includes the internal subnet and configured peer aliases; explicitly bypass the proxy for native peer tools as needed. This is intentionally proxy-only egress: arbitrary UDP, QUIC, raw SIP/RTP/STUN/TURN UDP, ICMP and non-proxy-aware applications cannot reach the internet. Native TCP/UDP between trusted internal peers is still possible. A separate routed VPN mode for general IP/UDP traffic is not implemented.
 
 The host routes are snapshotted for the destination denylist when egress starts. Re-run the same egress mode after routing changes, or go offline before changing routes. Wide VPN split-default routes can intentionally deny internet; choose an appropriate configuration. EXTRA_BLOCK_CIDRS can include router WAN addresses and other site-specific destinations. Proxy protection is not a guarantee against public relays, malicious trusted peers or kernel/runtime vulnerabilities. Podman/Netavark may use its own firewall internally; this project does not install or rely on a separately maintained host nftables ruleset. A compromised gateway or VPN adapter is in the trust boundary.
 
 ## VPN-first operation from the host
 
-The bundled experimental AmneziaWG adapter uses [synacker/amnezia-proxy](https://github.com/synacker/amnezia-proxy), pinned to a specific upstream commit in vpn/amnezia/Containerfile. It uses a userspace netstack, no TUN device or capabilities, SOCKS5 TCP only. It is a small third-party project, not the official Amnezia client and not independently audited. Review it before use; no claim of tested compatibility with your specific AWG config/server.
+The bundled experimental Safe Space VPN adapter is implemented in this repository (`vpn/amnezia`) and uses the official [amneziawg-go/v3](https://github.com/amnezia-vpn/amneziawg-go) library, pinned in `go.mod` and `go.sum`. It uses the official userspace netstack, no TUN device or capabilities, and exposes only numeric IPv4 SOCKS5 TCP CONNECT on the transit address. The configuration parser, Endpoint resolution and SOCKS gateway are Safe Space code, not the official Amnezia CLI. This adapter has not been independently audited; compatibility with your actual AWG profile/server must be tested.
 
-Export a full-tunnel IPv4 config (.vpn or wg-quick .conf) from AmneziaVPN and keep it outside the repository/build context, preferably mode 0600. A numeric public Endpoint avoids host-side DNS for the VPN handshake. Private keys are not in Git, command line or environment; the desktop build context is allowlisted to the Containerfile, package lists and three session scripts; local .config directories and VPN profiles are ignored by Git. Keep credentials outside the checkout anyway; ignore rules cannot protect already tracked files. The file is stored as a Podman secret and mounted only into the adapter, with owner 65532 and mode 0400. Host user/Podman secret storage remains trusted.
+Export a full-tunnel IPv4 config (.vpn or wg-quick .conf) from AmneziaVPN and keep it outside the repository/build context, preferably mode 0600. A numeric IPv4 Endpoint avoids bootstrap DNS. Hostname Endpoints are resolved to IPv4 using the adapter's system DNS on its dedicated uplink before the tunnel starts (bounded timeout); client SOCKS requests never use that resolver. While the tunnel is running, the adapter checks peer handshake age and counters every minute. For a hostname with a missing or stale handshake (over 180 seconds) and no recent authenticated receive progress, it re-resolves the name and updates/rotates the numeric Endpoint when necessary. Before writing the new Endpoint it rechecks the peer in case a handshake, receive progress or authenticated roaming occurred during DNS lookup. The state check and UAPI write are not atomic; failed resolution retains the previous Endpoint. No client TCP traffic falls back to the uplink. IPv6-only Endpoints are not supported. The adapter does not execute wg-quick hooks or apply host routing settings. Blank optional export fields are treated as absent; unknown fields, unusable or self-referential keys, and an identical AllowedIPs prefix assigned to different peers fail early. Overlapping prefixes of different lengths remain valid (longest-prefix matching). `podman logs safe-space-vpn` reports peer index, last handshake age and byte counters without private keys or raw UAPI. Private keys are not in Git, command line or environment; the desktop build context is allowlisted to the Containerfile, package lists and three session scripts; local .config directories and VPN profiles are ignored by Git. Keep credentials outside the checkout anyway; ignore rules cannot protect already tracked files. The file is stored as a Podman secret and mounted only into the adapter, with owner 65532 and mode 0400. Host user/Podman secret storage remains trusted.
 
 ```bash
 # config.sh:
@@ -174,7 +174,7 @@ make vpn-status           # report actual mode and connectivity check
 make check
 ```
 
-These targets do not recreate the desktop, alter its mounts, or restart the RDP relay. Active external connections can break. VPN-off deliberately means offline, not direct internet. All-direct internet requires the separate explicit `make egress-direct` command. The switches are runtime-only: `make up` and `make egress` still use EGRESS_MODE in config.sh, so keep EGRESS_MODE=vpn with both split lists empty (or offline) to prevent accidental direct startup. Full VPN status validates topology and HTTPS; split status validates topology and configured numeric TCP probes, or reports that connectivity is unverified when probes are absent. Neither attests the public exit IP. An unsuccessful probe returns nonzero and never switches to direct mode. VPN startup via make up also probes connectivity as configured after starting RDP; a failed probe leaves the desktop available for diagnostics. Connectivity probes release the lifecycle lock so make vpn-off can run while a probe is outstanding; a replaced/stopped generation invalidates probe success. Network setup failures roll back partial egress containers. Shutdown attempts both components even if Podman cleanup fails, reports failure rather than claiming success, and does not require network preflight. Existing config.sh files retain their explicit mode.
+These targets do not recreate the desktop, alter its mounts, or restart the RDP relay. Active external connections can break. VPN-off deliberately means offline, not direct internet. All-direct internet requires the separate explicit `make egress-direct` command. The switches are runtime-only: `make up` and `make egress` still use EGRESS_MODE in config.sh, so keep EGRESS_MODE=vpn with both split lists empty (or offline) to prevent accidental direct startup. Full VPN status validates topology and HTTPS; split status validates topology and configured numeric route probes (verified TLS and an HTTP response for port 443, or a clearly labelled TCP-only probe on other ports without a TLS name), or reports that connectivity is unverified when probes are absent. Neither attests the public exit IP. An unsuccessful probe returns nonzero and never switches to direct mode. VPN startup via make up also probes connectivity as configured after starting RDP; a failed probe leaves the desktop available for diagnostics. Connectivity probes release the lifecycle lock so make vpn-off can run while a probe is outstanding; a replaced/stopped generation invalidates probe success. Network setup failures roll back partial egress containers. Shutdown attempts both components even if Podman cleanup fails, reports failure rather than claiming success, and does not require network preflight. Existing config.sh files retain their explicit mode.
 
 For another VPN implementation set VPN_PROVIDER=custom, VPN_IMAGE to your locally built/reviewed image, and VPN_ARGS to its command args. Tokens @TRANSIT_IP@ and @CONFIG@ are replaced with the adapter transit address and mounted secret path (/etc/safe-space/vpn-config). Custom images must pre-create this empty regular file in a root-owned directory at build time (mode 0400, owner 65532:65532); the real secret is mounted only at runtime. The absolute target avoids runc failures when /run/secrets is read-only. Rebuild the bundled adapter with make vpn-build after updating. The image must run as UID/GID 65532 without capabilities/devices, provide unauthenticated SOCKS5 TCP CONNECT by numeric IPv4 at @TRANSIT_IP@:1080, and never dial forwarded traffic outside its tunnel. Its own endpoint connection is necessarily on the uplink. Other VPN clients requiring TUN or NET_ADMIN are not currently supported by this restricted adapter contract. Changing providers does not require desktop rebuild. No arbitrary Podman options or host sockets are exposed.
 
@@ -243,7 +243,9 @@ Peers are in the same trust zone. Do not dual-home arbitrary peers, publish peer
 
 ## Development and storage
 
-Edit packages/extra.txt and run `make build-desktop` then `make up`. The default list contains Go, gopls, Delve, GStreamer/CGO/WebRTC plugins, SIP tools, C/C++, Python, Node, Git, database clients and Firefox. Distribution versions, not pinned upstream SDKs.
+Edit packages/extra.txt and run `make build-desktop` then `make up`. The default list contains Go, gopls, Delve, Staticcheck, protobuf generators, GStreamer/CGO/WebRTC plugins, SIP tools, C/C++, Python, Node, Git, database clients, Firefox and Chromium, plus shell/development utilities, diagnostics, browser automation, document processing and OCR tools. Distribution versions, not pinned upstream SDKs. All additions come from the Debian 13 repositories. The expanded desktop image requires additional disk space and build time.
+
+Some Debian command names differ from package names: `fd-find` supplies `fdfind`, and `bat` supplies `batcat`. The `yq` package is the jq-based YAML tool, not the standalone Go implementation. `p7zip-full` is a transitional package in Debian 13. Privileged diagnostics (including raw scans, packet capture, I/O monitoring and certain debugger operations) may be unavailable under the existing container restrictions. Installing tools does not grant capabilities or weaken isolation. Chromium is configured to use the filtered proxy with QUIC disabled; its sandbox must remain enabled. Browser startup depends on the rootless runtime's sandbox support; do not use `--no-sandbox` to make it work.
 
 | Host | Container | Access |
 |---|---|---|
@@ -298,7 +300,7 @@ podman ps -a --filter name=safe-space
 
 Do not disable AppArmor or reset Podman. Check installed security updates and the actual denial first. A cleanup error remains an error; the project attempts both egress components but cannot guarantee shutdown when the runtime itself refuses operations.
 
-Runtime CI uses a **reject-only SOCKS test fixture** to verify unavailable VPN upstream traffic returns 502, VPN status fails, direct split destinations survive adapter stop, full VPN removes the direct uplink, and host-side VPN-off preserves the desktop container. This is not a real VPN tunnel test and cannot demonstrate AmneziaWG compatibility or the expected exit IP.
+Go tests exercise config parsing, DNS, endpoint refresh, SOCKS rejection and a two-device local userspace AWG tunnel with a non-default parsed AWG profile, without real credentials or an external server. Runtime CI also starts the actual bundled adapter under its restricted container settings, resolves a local DNS alias, verifies a failed handshake produces HTTP 502 and checks startup rollback with an invalid profile. It uses a **reject-only SOCKS test fixture** to verify unavailable VPN upstream traffic returns 502, VPN status fails, direct split destinations survive adapter stop, full VPN removes the direct uplink, and host-side VPN-off preserves the desktop container. This is not a real VPN tunnel test and cannot demonstrate AmneziaWG compatibility or the expected exit IP.
 
 
 
@@ -330,6 +332,55 @@ Keep VPN profiles outside the checkout. The desktop build context now
 allowlists only its necessary build inputs; Git also ignores .config
 directories and .conf/.vpn files. Already tracked secrets must be
 removed and rotated if ever exposed. Never publish VPN credentials.
+
+## Proxy reliability and VPN MTU
+
+For an IPv4 path where small HTTP requests work but TLS or larger transfers
+stall, a lower tunnel MTU can help. The adapter respects the profile MTU
+by default. Set an override in your existing `config.sh` (bundled adapter
+only, 576..9000; not a universal optimal MTU):
+
+```bash
+VPN_MTU_OVERRIDE=1100
+```
+
+This does not change the original secret/profile, its obfuscation fields,
+or the host interface. The effective MTU is reported in the VPN startup log.
+Use `make build-egress vpn-build` after updating code, then `make vpn-on`
+to apply the configuration without recreating the RDP desktop. Existing
+external connections will be interrupted.
+
+Supported tuning defaults (Go duration syntax):
+
+```bash
+PROXY_MAX_CONNECTIONS=256
+PROXY_CONNECT_TIMEOUT=30s
+PROXY_IDLE_TIMEOUT=10m
+PROXY_TUNNEL_MAX_LIFETIME=24h
+PROXY_MAX_IDLE_CONNECTIONS=64
+PROXY_MAX_IDLE_CONNECTIONS_PER_HOST=8
+PROXY_KEEPALIVE_TIMEOUT=60s
+VPN_MAX_CONNECTIONS=384
+VPN_CONNECT_TIMEOUT=20s
+```
+
+The connection limits apply to active requests/tunnels; the VPN has extra
+capacity for TCP DNS. Set VPN_CONNECT_TIMEOUT below PROXY_CONNECT_TIMEOUT
+to leave time for resolution and SOCKS negotiation. The idle timeout is
+refreshed by relay progress in either direction and the lifetime is a hard
+upper bound. Ordinary HTTP uses a bounded keep-alive pool keyed by both the
+original authority and the vetted numeric destination; DNS and ACL/split
+selection are evaluated on every request. CONNECT remains an opaque tunnel
+(no TLS interception). Connection-oriented authentication is not pooled
+when an Authorization header is present. No DNS TTL cache is introduced
+because the standard resolver does not expose record TTLs. The existing
+endpoint monitor still refreshes stale AWG endpoints; failed HTTPS checks
+do not autonomously restart a healthy shared adapter or switch to direct.
+Use `make vpn-status` to check and `make vpn-on` to retry a broken runtime.
+
+Proxy and bundled VPN logs emit aggregate minute counters (active tunnels,
+bytes, errors, rejected requests and timeouts), not visited URLs or
+credentials. The existing fail-closed routing policy is unchanged.
 
 ## List-driven VPN routing
 
@@ -368,8 +419,17 @@ Full VPN: set both lists to `()`. Probe values are ignored in full VPN.
 The default unconfigured installation remains offline until VPN is enabled.
 The two probe endpoints are optional as a pair; if omitted in split mode,
 startup validates topology but does not claim both routes are reachable.
-Configure a reachable numeric IP:port in each route for full acceptance
-tests and `make check-vpn`. Clear or change stale probe settings when
+Configure a reachable numeric IP:port in each route for acceptance
+tests and `make check-vpn`. For port 443 the desktop now checks the
+CONNECT tunnel, TLS certificate and HTTP response (without redirects or
+local DNS). Defaults use `dns.google` for 8.8.8.8/8.8.4.4 and
+`cloudflare-dns.com` for 1.1.1.1/1.0.0.1; other IPs must have a valid
+IP certificate or an explicitly configured certificate name.
+Set `VPN_SPLIT_TLS_NAME` and `DIRECT_SPLIT_TLS_NAME` for custom HTTPS
+endpoints, including nonstandard TLS ports. Non-443 endpoints without a
+TLS name are TCP-only; a successful TCP check is not HTTPS readiness.
+Numeric probes cannot attest the exit IP or DNS resolution; `make check`
+also tests a hostname through the proxy. Clear or change stale probe settings when
 changing lists. Invalid, noncanonical, IPv6 and /0 CIDRs and mismatched probes are rejected before switching. Blocked destinations also fail proxy startup.
 LAN/host/reserved IP blocks override both lists. A hostname with multiple
 permitted IPv4 answers prefers a VPN-routed answer; mixed public/private

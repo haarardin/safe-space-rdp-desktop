@@ -67,6 +67,20 @@ egress vpn
         self.assertEqual(r.returncode, 42, r.stderr)
         self.assertEqual(r.stdout.splitlines(), ["remove proxy", "remove vpn"] * 2)
 
+    def test_invalid_mtu_rejected_before_removing_live_routes(self):
+        for value in ("575", "9001", "invalid", "01000"):
+            with self.subTest(value=value):
+                r = self.shell(f"""
+PROXY=proxy VPN=vpn VPN_PROVIDER=amnezia VPN_MTU_OVERRIDE={value}
+validate_mode() {{ return 0; }}
+quiesce_remove() {{ echo "remove $1"; }}
+die() {{ echo "$*" >&2; exit 1; }}
+egress vpn
+""")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("Invalid VPN_MTU_OVERRIDE", r.stderr)
+                self.assertNotIn("remove", r.stdout)
+
     def test_status_distinguishes_stopped_containers(self):
         r = self.shell("""
 PROXY=proxy VPN=vpn
@@ -179,9 +193,44 @@ validate_split_runtime
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Runtime split policy differs", r.stderr)
 
+    def test_bundled_vpn_readiness_waits_for_listener(self):
+        r = self.shell("""
+VPN=vpn PROXY=proxy VPN_IP=10.253.88.10
+running() { return 0; }
+sleep() { :; }
+attempts=0
+podman() {
+    [[ $1 == exec ]] || return 1
+    attempts=$((attempts+1))
+    [[ $attempts == 3 ]]
+}
+wait_bundled_vpn
+test "$attempts" = 3
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_bundled_vpn_readiness_reports_logs_if_adapter_exits(self):
+        r = self.shell("""
+VPN=vpn PROXY=proxy VPN_IP=10.253.88.10
+running() { [[ $1 != vpn ]]; }
+podman() { echo "$*"; }
+wait_bundled_vpn
+""")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("logs --tail 50 vpn", r.stderr)
+
+    def test_vpn_build_context_allows_every_go_source(self):
+        # The strict allowlist must not accidentally omit new Go sources.
+        directory = ROOT / "vpn/amnezia"
+        rules = set((directory / ".containerignore").read_text().splitlines())
+        self.assertIn("**", rules)
+        for source in directory.glob("*.go"):
+            self.assertIn("!" + source.name, rules, source.name)
+
     def test_adapter_and_proxy_use_separate_uplinks(self):
         script = (ROOT / "scripts/egress.sh").read_text()
         self.assertIn('--network "$TRANSIT:ip=$VPN_IP" --network "$VPN_UPLINK"', script)
         self.assertIn('validate_attachment "$VPN" "$TRANSIT" "$VPN_UPLINK"', script)
         self.assertIn('opts+=(--network "$UPLINK")', script)
         self.assertNotIn('validate_attachment "$VPN" "$TRANSIT" "$UPLINK"', script)
+
